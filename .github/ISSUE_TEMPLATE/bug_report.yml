@@ -1,0 +1,41 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If a particular site triggers it, give the URL or a small HTML page that shows the problem. Leave out anything private.
+      placeholder: |
+        1. Crawl https://example.com with JavaScript rendering on
+        2. Open the Page Titles tab
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CrawlScope version or commit
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS, Windows, Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors or logs
+      description: Anything from the terminal or View › Toggle Developer Tools › Console.
+      render: text

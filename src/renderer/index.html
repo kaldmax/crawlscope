@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'">
+<title>CrawlScope – SEO &amp; AI Search Crawler</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-state="idle">
+<div id="app">
+  <header class="toolbar">
+    <div class="brand"><svg viewBox="0 0 32 32" width="22" height="22"><circle cx="14" cy="14" r="9" fill="none" stroke="currentColor" stroke-width="3"/><path d="M21 21l7 7" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/><circle cx="14" cy="14" r="3.2" fill="currentColor"/></svg><span>CrawlScope</span></div>
+    <select id="mode" title="Crawl mode"><option value="spider">Spider</option><option value="list">List</option><option value="sitemap">Sitemap</option></select>
+    <div class="urlbox"><input id="url" spellcheck="false" autocomplete="off"><button id="btnList" class="btn ghost">Upload list</button></div>
+    <button id="btnStart" class="btn primary">▶ Start</button>
+    <button id="btnPause" class="btn">Pause</button>
+    <button id="btnStop" class="btn">■ Stop</button>
+    <button id="btnClear" class="btn ghost" title="Clear crawl">Clear</button>
+    <div class="spacer"></div>
+    <button id="btnAI" class="btn ghost ai-btn" title="Connect Claude or ChatGPT with your subscription"><span class="pdot half"></span><span class="ai-lbl">✦ Connect AI</span></button>
+    <button id="btnConfig" class="btn ghost">⚙ Configuration</button>
+    <div class="dd"><button id="btnReports" class="btn ghost">Reports ▾</button>
+      <div id="reportsMenu" class="menu">
+        <div data-act="ai-summary">✦ AI executive summary</div>
+        <div data-act="pdf">SEO &amp; AI audit report (PDF)</div>
+        <div data-act="report">SEO &amp; AI audit report (HTML)</div>
+        <div data-act="ai-review">✦ AI page review</div>
+        <div data-act="trust">✦ Trust & compliance audit</div>
+        <div data-act="progress">Progress history (PostgreSQL)</div>
+        <div data-act="search">Search performance (GSC · GA4)</div>
+        <div data-act="keywords">Keyword tracking</div>
+        <div data-act="import">Import SEO data files…</div>
+        <div data-act="export-issues">All issues (CSV)</div>
+        <div data-act="export-all">All crawl data (CSV)</div>
+        <div data-act="export-links">All links (CSV)</div>
+        <hr>
+        <div data-act="sitemap">Generate XML sitemap</div>
+        <div data-act="llms">Generate llms.txt</div>
+        <hr>
+        <div data-act="save">Save crawl…</div>
+        <div data-act="open">Open crawl…</div>
+      </div>
+    </div>
+  </header>
+  <div class="progress"><div id="progress"></div></div>
+  <nav id="tabs" class="tabs"></nav>
+  <div class="main">
+    <section id="center" class="center">
+      <div id="filterbar" class="filterbar">
+        <select id="filter"></select>
+        <input id="search" type="search" placeholder="Search URL or title…" spellcheck="false">
+        <span id="rowcount" class="muted"></span>
+        <div class="spacer"></div>
+        <button id="btnExport" class="btn ghost small">⤓ Export</button>
+      </div>
+      <div class="viewwrap"><div id="grid"></div><div id="customView" class="customview" style="display:none"></div></div>
+      <div id="hsplit" class="hsplit"></div>
+      <div id="detail" class="detail">
+        <nav id="dtabs" class="dtabs"></nav>
+        <div id="dview" class="dview"></div>
+      </div>
+    </section>
+    <div id="vsplit" class="vsplit"></div>
+    <aside id="sidebar" class="sidebar">
+      <div id="sidetabs" class="sidetabs"><button data-side="overview" class="active">Overview</button><button data-side="issues">Issues</button></div>
+      <div id="sideview" class="sideview"></div>
+    </aside>
+  </div>
+  <footer id="status" class="statusbar"></footer>
+</div>
+<div id="modal" class="modal"></div>
+<div id="ctx" class="ctx"></div>
+<div id="toasts" class="toasts"></div>
+<script src="grid.js"></script>
+<script src="tabs.js"></script>
+<script src="views.js"></script>
+<script src="ai.js"></script>
+<script src="trust.js"></script>
+<script src="search.js"></script>
+<script src="progress.js"></script>
+<script src="app.js"></script>
+<script src="explore.js"></script>
+</body>
+</html>

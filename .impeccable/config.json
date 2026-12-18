@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "arial",
+        "createdAt": "2026-12-18T13:38:26.771Z",
+        "reason": "Claude: Arial is required in the Google SERP snippet preview (.serp) to mimic Google's results font and match the pixel-width measurement used for title/description truncation"
+      }
+    ]
+  }
+}

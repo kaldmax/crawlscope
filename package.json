@@ -1,0 +1,90 @@
+{
+  "name": "crawlscope",
+  "version": "1.0.0",
+  "description": "Desktop SEO crawler with technical SEO audits plus GEO, AEO and AI Overviews (AIO) readiness analysis.",
+  "keywords": [
+    "seo",
+    "crawler",
+    "seo-audit",
+    "geo",
+    "aeo",
+    "ai-search",
+    "llms-txt",
+    "electron",
+    "desktop-app"
+  ],
+  "homepage": "https://github.com/kaldmax/crawlscope#readme",
+  "bugs": {
+    "url": "https://github.com/kaldmax/crawlscope/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaldmax/crawlscope.git"
+  },
+  "license": "MIT",
+  "author": "Khaled Hasania (https://github.com/kaldmax)",
+  "main": "src/main/main.js",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "fixture": "node test/fixture-server.js",
+    "smoke": "node test/smoke.js",
+    "smoke:recovery": "node test/recovery-smoke.js",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "dist": "electron-builder --mac --win --linux",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose stop",
+    "db:psql": "docker compose exec db psql -U crawlscope -d crawlscope",
+    "db:reset": "docker compose down -v"
+  },
+  "dependencies": {
+    "cheerio": "^1.2.0",
+    "electron-updater": "^6.8.11",
+    "pg": "^8.23.1",
+    "robots-parser": "^3.1.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.3"
+  },
+  "productName": "CrawlScope",
+  "build": {
+    "appId": "com.crawlscope.app",
+    "productName": "CrawlScope",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development"
+    }
+  }
+}

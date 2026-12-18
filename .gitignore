@@ -1,0 +1,6 @@
+node_modules/
+.env
+screenshots/
+dist/
+.DS_Store
+.impeccable/hook.cache.json

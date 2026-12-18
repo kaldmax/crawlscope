@@ -1,0 +1,23 @@
+# Development database for CrawlScope's progress history.
+# Start: npm run db:up    Stop: npm run db:down    SQL shell: npm run db:psql
+# In production, point CrawlScope at your live server instead (Configuration › Database).
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: crawlscope-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-crawlscope}
+      POSTGRES_USER: ${PGUSER:-crawlscope}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?Set PGPASSWORD in .env}
+    ports:
+      - '127.0.0.1:${PGPORT:-5440}:5432' # local only; 5440 so it does not clash with Postgres servers already on 5432-5435
+    volumes:
+      - crawlscope-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  crawlscope-pgdata:

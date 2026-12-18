@@ -1,0 +1,8 @@
+node_modules/
+dist/
+screenshots/
+package-lock.json
+.impeccable/
+# hand-formatted: reflowing these would only add noise
+*.md
+src/renderer/index.html

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      # for the history-schema migration tests
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: crawlscope
+          POSTGRES_PASSWORD: crawlscope
+          POSTGRES_DB: crawlscope
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crawlscope"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+        env:
+          CRAWLSCOPE_TEST_DB_URL: postgres://crawlscope:crawlscope@localhost:5432/crawlscope
+      # The app tests (npm run smoke, npm run smoke:recovery) open real Electron windows and are run locally.

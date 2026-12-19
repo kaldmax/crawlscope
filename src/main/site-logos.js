@@ -9,7 +9,10 @@ const { app, ipcMain } = require('electron');
 const { findLogo } = require('../core/site-logo');
 
 const WEEK = 7 * 864e5;
+// raised when the way logos are chosen changes, so cached ones are looked up again
+const VERSION = 2;
 const DAY = 864e5;
+const HOUR = 36e5;
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 CrawlScope';
 const dir = () => path.join(app.getPath('userData'), 'logos');
 const hostOf = w => {
@@ -37,7 +40,9 @@ async function logoFor(website, fresh = false) {
   if (!fresh) {
     try {
       const c = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (Date.now() - c.at < (c.dataUrl ? WEEK : DAY)) return c.dataUrl || null;
+      // a fallback picked without reading the homepage (it was down or slow) is tried again soon
+      const keep = !c.dataUrl ? DAY : c.homeOk === false ? HOUR : WEEK;
+      if (c.v === VERSION && Date.now() - c.at < keep) return c.dataUrl || null;
     } catch {}
   }
   if (pending.has(host)) return pending.get(host);
@@ -46,7 +51,7 @@ async function logoFor(website, fresh = false) {
     .then(r => {
       try {
         fs.mkdirSync(dir(), { recursive: true });
-        fs.writeFileSync(f, JSON.stringify({ at: Date.now(), dataUrl: r ? r.dataUrl : null, source: r ? r.source : null }));
+        fs.writeFileSync(f, JSON.stringify({ v: VERSION, at: Date.now(), dataUrl: r ? r.dataUrl : null, source: r ? r.source : null, homeOk: r ? r.homeOk : false }));
       } catch {}
       pending.delete(host);
       return r ? r.dataUrl : null;

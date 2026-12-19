@@ -50,7 +50,9 @@ function logoCandidates(html, pageUrl) {
     } catch {}
   }
   logos.forEach(l => add(l, 'structured data logo'));
-  // 2. icons declared in <link>
+  // 2. the logo image in the page header (often the only real logo: the icons are app icons)
+  headerLogos(h).forEach(l => add(l, 'header logo'));
+  // 3. icons declared in <link>
   const icons = [];
   const linkRe = /<link\b[^>]*>/gi;
   while ((m = linkRe.exec(h))) {
@@ -67,9 +69,45 @@ function logoCandidates(html, pageUrl) {
     else if (rel === 'mask-icon') icons.push({ href, score: 50, why: 'mask icon' });
   }
   icons.sort((a, b) => b.score - a.score).forEach(i => add(i.href, i.why));
-  // 3. the default favicon
+  // 4. the default favicon
   add('/favicon.ico', 'favicon.ico');
   return out;
+}
+
+/**
+ * Logo images in the page: an <img> whose file, class, id or alt says "logo", or the first image
+ * of the <header>. Image proxies (Next.js /_next/image?url=…, ?w= resizers) give the original file.
+ */
+function headerLogos(html) {
+  const out = [];
+  const header = (/<header\b[\s\S]*?<\/header>/i.exec(html) || [''])[0];
+  const original = src => {
+    if (!src) return '';
+    const m = /[?&]url=([^&]+)/.exec(unent(src));
+    if (m && /\/_next\/image|\/_vercel\/image|\/cdn-cgi\/image/i.test(src)) {
+      try {
+        return decodeURIComponent(m[1]);
+      } catch {}
+    }
+    return src;
+  };
+  const scan = (part, mustSayLogo) => {
+    const re = /<img\b[^>]*>/gi;
+    let m;
+    let n = 0;
+    while ((m = re.exec(part)) && n++ < 40) {
+      const tag = m[0];
+      const src = attr(tag, 'src') || attr(tag, 'data-src') || (attr(tag, 'srcset').split(/\s+/)[0] || '');
+      if (!src || /^data:/i.test(src)) continue;
+      const says = /logo|brand/i.test([src, attr(tag, 'class'), attr(tag, 'id'), attr(tag, 'alt')].join(' '));
+      if (says || !mustSayLogo) out.push(original(src));
+      if (!mustSayLogo) break; // only the header's first image
+    }
+  };
+  scan(header, true);
+  scan(html.slice(0, 200000), true);
+  scan(header, false);
+  return [...new Set(out)].slice(0, 3);
 }
 
 /** Image types a logo may be, by content type (or by the file's first bytes when the server does not say). */
@@ -91,7 +129,7 @@ function imageType(contentType, buf) {
 
 /**
  * Fetches a site's logo. `get(url)` resolves { status, contentType, body: Buffer }. Resolves
- * { dataUrl, source, why } or null. SVG logos are returned as data: URLs, which an <img> shows
+ * { dataUrl, source, why, homeOk } or null (homeOk: the homepage was read, so the choice is final). SVG logos are returned as data: URLs, which an <img> shows
  * without running any script in them.
  */
 async function findLogo(website, get, { maxBytes = 400 * 1024 } = {}) {
@@ -103,10 +141,12 @@ async function findLogo(website, get, { maxBytes = 400 * 1024 } = {}) {
   }
   let html = '';
   let base = home.href;
+  let homeOk = false;
   try {
     const r = await get(home.href);
     if (r && r.status === 200) {
       html = r.body.toString('utf8');
+      homeOk = true;
       if (r.url) base = r.url;
     }
   } catch {}
@@ -116,10 +156,10 @@ async function findLogo(website, get, { maxBytes = 400 * 1024 } = {}) {
       if (!r || r.status !== 200 || !r.body || !r.body.length || r.body.length > maxBytes) continue;
       const type = imageType(r.contentType, r.body);
       if (!type) continue;
-      return { dataUrl: `data:${type};base64,${r.body.toString('base64')}`, source: c.url, why: c.why };
+      return { dataUrl: `data:${type};base64,${r.body.toString('base64')}`, source: c.url, why: c.why, homeOk };
     } catch {}
   }
   return null;
 }
 
-module.exports = { logoCandidates, imageType, findLogo };
+module.exports = { logoCandidates, headerLogos, imageType, findLogo };

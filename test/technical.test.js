@@ -147,6 +147,16 @@ test('checks a redirect map hop by hop', async () => {
   assert.ok(calls >= 12);
 });
 
+test('the logo in the page header comes before app icons, and image proxies give the original', () => {
+  const html = `<link rel="apple-touch-icon" href="/apple-icon.png">
+    <script type="application/ld+json">{"@type":"Organization","logo":"https://x.com/logo.png"}</script>
+    <header><a href="/"><img alt="Brand" class="h-10" src="/_next/image?url=%2Fbrand-logo.png&amp;w=640&amp;q=75"></a></header>`;
+  assert.deepEqual(
+    logoCandidates(html, 'https://x.com/').map(c => c.url),
+    ['https://x.com/logo.png', 'https://x.com/brand-logo.png', 'https://x.com/apple-icon.png', 'https://x.com/favicon.ico'],
+  );
+});
+
 test('finds a site logo: structured data, touch icon, favicon', async () => {
   const html = `<link rel="icon" href="/f.png" sizes="32x32"><link rel="apple-touch-icon" href="/t.png">
     <script type="application/ld+json">{"@graph":[{"@type":"Organization","logo":{"url":"/logo.png"}}]}</script>`;

@@ -14,6 +14,8 @@ const { app, shell, safeStorage } = require('electron');
 const SCOPES = [
   'https://www.googleapis.com/auth/webmasters.readonly',
   'https://www.googleapis.com/auth/analytics.readonly',
+  // only the spreadsheets CrawlScope creates itself; no access to the user's other files
+  'https://www.googleapis.com/auth/drive.file',
   'openid',
   'email',
 ];
@@ -182,6 +184,10 @@ async function api(url, body) {
   const j = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = (j.error && (j.error.message || j.error.status)) || res.statusText;
+    if (res.status === 403 && /insufficient.*scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(JSON.stringify(j)))
+      throw new Error(
+        'Your Google connection does not allow creating spreadsheets yet. Disconnect and connect Google again (Configuration › Google) to allow it.',
+      );
     if (/has not been used|is disabled/i.test(msg))
       throw new Error(msg.split('.')[0] + '. Enable the API in Google Cloud Console (APIs & Services › Library) and try again.');
     throw new Error(msg);
@@ -334,4 +340,55 @@ async function gaFetch(propertyId, days = 28) {
   return { property: propertyId, days, fetchedAt: Date.now(), source: 'api', pages: rows(cur), prevPages: rows(prev) };
 }
 
-module.exports = { status, connect, disconnect, gscSites, matchProperty, gscFetch, inspect, gaProperties, gaFetch };
+/* ---------------- Google Sheets ---------------- */
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
+const MAX_CELL = 50000; // Google Sheets' limit per cell
+const cellValue = v => (v == null ? '' : typeof v === 'number' || typeof v === 'boolean' ? v : String(v).slice(0, MAX_CELL));
+
+/**
+ * Creates a spreadsheet from [{ name, rows }] (first row = headers) and returns its URL.
+ * Rows are written in chunks so large crawls stay under the API's request size.
+ */
+async function createSpreadsheet(title, sheets, onProgress) {
+  const ss = await api(SHEETS, {
+    properties: { title },
+    sheets: sheets.map((s, i) => ({
+      properties: {
+        sheetId: i,
+        title: s.name.slice(0, 100),
+        gridProperties: {
+          rowCount: Math.max(2, s.rows.length),
+          columnCount: Math.max(1, ...s.rows.slice(0, 50).map(r => r.length)),
+          frozenRowCount: 1,
+        },
+      },
+    })),
+  });
+  const total = sheets.reduce((n, s) => n + s.rows.length, 0);
+  let done = 0;
+  for (const s of sheets) {
+    const name = s.name.slice(0, 100).replace(/'/g, "''");
+    for (let i = 0; i < s.rows.length; i += 4000) {
+      const chunk = s.rows.slice(i, i + 4000).map(r => r.map(cellValue));
+      await api(`${SHEETS}/${ss.spreadsheetId}/values:batchUpdate`, {
+        valueInputOption: 'RAW',
+        data: [{ range: `'${name}'!A${i + 1}`, values: chunk }],
+      });
+      done += chunk.length;
+      if (onProgress) onProgress(done, total);
+    }
+  }
+  // bold headers
+  await api(`${SHEETS}/${ss.spreadsheetId}:batchUpdate`, {
+    requests: sheets.map((s, i) => ({
+      repeatCell: {
+        range: { sheetId: i, startRowIndex: 0, endRowIndex: 1 },
+        cell: { userEnteredFormat: { textFormat: { bold: true } } },
+        fields: 'userEnteredFormat.textFormat.bold',
+      },
+    })),
+  });
+  return { id: ss.spreadsheetId, url: ss.spreadsheetUrl };
+}
+
+module.exports = { createSpreadsheet, status, connect, disconnect, gscSites, matchProperty, gscFetch, inspect, gaProperties, gaFetch };

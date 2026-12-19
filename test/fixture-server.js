@@ -103,6 +103,46 @@ const server = http.createServer((req, res) => {
     res.writeHead(401, { 'content-type': 'text/html', 'www-authenticate': 'Basic realm="members"' });
     return res.end(layout('Sign in required', '<h1>401</h1>'));
   }
+  // an account area behind a login form and a session cookie (not linked from the rest of the site)
+  if (p.startsWith('/account/')) {
+    const signedIn = /(^|;\s*)sid=ok(;|$)/.test(req.headers.cookie || '');
+    if (p === '/account/login' && req.method === 'POST') {
+      let body = '';
+      req.on('data', d => (body += d));
+      return req.on('end', () => {
+        const f = new URLSearchParams(body);
+        const ok = f.get('user') === AUTH.user && f.get('pass') === AUTH.pass;
+        res.writeHead(
+          302,
+          ok ? { location: '/account/', 'set-cookie': 'sid=ok; Path=/; HttpOnly' } : { location: '/account/login?failed=1' },
+        );
+        res.end();
+      });
+    }
+    if (p === '/account/login') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      return res.end(
+        layout(
+          'Sign in',
+          '<h1>Sign in</h1><form method="post" action="/account/login"><input name="user"><input name="pass" type="password"><button>Sign in</button></form>',
+        ),
+      );
+    }
+    if (p === '/account/logout') {
+      res.writeHead(302, { location: '/account/login', 'set-cookie': 'sid=; Path=/; Max-Age=0' });
+      return res.end();
+    }
+    if (!signedIn) {
+      res.writeHead(302, { location: '/account/login' });
+      return res.end();
+    }
+    res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sid=ok; Path=/; HttpOnly' });
+    if (p === '/account/')
+      return res.end(
+        layout('Your account', '<h1>Your account</h1><a href="/account/orders">Orders</a> <a href="/account/logout">Log out</a>'),
+      );
+    return res.end(layout('Your orders', '<h1>Your orders</h1><a href="/account/">Account</a>'));
+  }
   // a large page sent without Content-Length (chunked), to test the page size limit
   if (p === '/huge') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

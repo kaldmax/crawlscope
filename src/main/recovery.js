@@ -18,8 +18,10 @@ const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
 
 const INTERVAL_MS = Number(args.checkpointMs) || 60000;
-const dataFile = () => path.join(app.getPath('userData'), 'recovery.cscrawl');
-const metaFile = () => path.join(app.getPath('userData'), 'recovery.json');
+// One checkpoint per project (recovery-p<id>.*), so a project never sees another project's crawl.
+const base = id => path.join(app.getPath('userData'), id ? `recovery-p${id}` : 'recovery');
+const dataFile = () => base((projectNow() || {}).id) + '.cscrawl';
+const metaFile = () => base((projectNow() || {}).id) + '.json';
 const tmpFile = () => dataFile() + '.tmp';
 
 let timer = null;
@@ -28,6 +30,22 @@ let writing = false;
 let generation = 0;
 
 const inProgress = c => !!c && (c.state === 'running' || c.state === 'paused');
+// The open project, if any. Each checkpoint belongs to the project its crawl was made in.
+const accounts = () => require('./accounts');
+const projectNow = () => {
+  try {
+    return accounts().current().project;
+  } catch {
+    return null;
+  }
+};
+const hostOf = u => {
+  try {
+    return new URL(/^https?:/i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
 
 /** The small summary shown in the "restore?" prompt, kept beside the checkpoint so it can be read without unpacking it. */
 function metaOf(c) {
@@ -57,18 +75,20 @@ async function write() {
   if (!c || writing || !c.records.length) return false;
   writing = true;
   const gen = generation;
+  // the paths of the project the crawl belongs to, fixed for the whole write
+  const [data, metaPath, tmp] = [dataFile(), metaFile(), tmpFile()];
   try {
     // Serialize in one synchronous step so the snapshot is consistent; compress and write without blocking.
     const json = JSON.stringify(c.serialize());
     const meta = JSON.stringify(metaOf(c));
     const packed = await gzip(json);
-    await fsp.writeFile(tmpFile(), packed, { mode: 0o600 });
+    await fsp.writeFile(tmp, packed, { mode: 0o600 });
     if (gen !== generation) {
-      await fsp.rm(tmpFile(), { force: true });
+      await fsp.rm(tmp, { force: true });
       return false;
     }
-    await fsp.rename(tmpFile(), dataFile());
-    await fsp.writeFile(metaFile(), meta, { mode: 0o600 });
+    await fsp.rename(tmp, data);
+    await fsp.writeFile(metaPath, meta, { mode: 0o600 });
     if (gen !== generation) {
       removeFiles();
       return false;
@@ -107,9 +127,29 @@ function discard() {
   removeFiles();
 }
 
-/** The checkpoint left by the last session, or null. Test runs ignore it unless they ask for it. */
+/**
+ * Checkpoints written before they were kept per project: hand one to the project for the same site,
+ * the first time that project is opened.
+ */
+function adoptOld() {
+  const p = projectNow();
+  if (!p) return;
+  const oldData = base(null) + '.cscrawl';
+  const oldMeta = base(null) + '.json';
+  try {
+    if (!fs.existsSync(oldData) || fs.existsSync(dataFile())) return;
+    const meta = JSON.parse(fs.readFileSync(oldMeta, 'utf8'));
+    const h = hostOf(meta.host || meta.startUrl || '');
+    if (!h || h !== hostOf(p.website || '')) return;
+    fs.renameSync(oldData, dataFile());
+    fs.renameSync(oldMeta, metaFile());
+  } catch {}
+}
+
+/** The open project's checkpoint left by the last session, or null. Test runs ignore it unless they ask for it. */
 function info() {
   if (args.smoke && !args.recover) return null;
+  adoptOld();
   try {
     if (!fs.existsSync(dataFile())) return null;
     return JSON.parse(fs.readFileSync(metaFile(), 'utf8'));
@@ -124,6 +164,8 @@ async function load() {
 
 /** Opens the checkpoint. An unfinished crawl comes back paused; resuming it carries on crawling. */
 async function restore() {
+  const meta = info();
+  if (!meta) return { ok: false, error: 'There is no unsaved crawl for this project.' };
   let data;
   try {
     data = await load();
@@ -155,9 +197,11 @@ function register() {
   });
   events.on('crawl-done', () => {
     stop();
-    write();
+    if (projectNow()) discard();
+    else write();
   });
-  events.on('crawl-changed', () => {
+  events.on('crawl-changed', c => {
+    if (projectNow() && !inProgress(c)) return;
     write();
   });
   app.on('before-quit', onQuit);

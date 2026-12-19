@@ -14,7 +14,7 @@ const CHECKS = {
     'Licences: is a content licence declared, are image / font / media licences and attributions present and correct (e.g. Creative Commons terms)',
   legal:
     "Legal & compliance: privacy policy, cookie consent vs. trackers, terms, affiliate / sponsorship disclosure, children's privacy (COPPA / GDPR-K), required disclaimers, accessibility statement",
-  ymyl: 'YMYL safety: health, finance, legal or safety advice that could harm readers, and whether it has qualified authors, reviewers and disclaimers',
+  ymyl: 'YMYL (Your Money or Your Life): judge the page the way a Google Search Quality Rater would — what it is about, how much harm inaccurate advice could do to a reader’s health, money, legal rights or safety, whether it agrees with expert consensus, and its E-E-A-T (experience, expertise, authoritativeness, trust); give recommendations specific to this article',
   originality: 'Originality: signs of copied, spun, templated or low-effort AI-generated text; thin rewrites of other sources',
   freshness: 'Freshness: outdated facts, years, prices, laws, product versions or "latest" claims that may no longer be true',
   bias: 'Balance & tone: one-sided claims, sensational or misleading headlines, unsupported superlatives ("best", "#1", "guaranteed")',
@@ -99,6 +99,20 @@ function trustPrompt(r, { text, refs, opts }) {
     affiliateLinks: r.affiliateLinks || 0,
     affiliateDisclosure: !!r.disclosure,
     ymylTopic: !!r.ymyl,
+    pageType: r.pageType || null,
+    contentPurpose: r.contentPurpose || null,
+    ymylDetected: r.ymylLevel
+      ? {
+          level: r.ymylLevel,
+          category: r.ymylCategory || null,
+          terms: r.ymylTerms || [],
+          ruleBasedRating: r.ymylScore ?? null,
+          failedChecks: r.ymylFailed || [],
+        }
+      : null,
+    authorCredentialsShown: !!r.authorCredentials,
+    expertReviewed: !!r.expertReviewed,
+    riskyPhrases: r.riskyClaims || [],
     disclaimer: !!r.disclaimer,
     editorialPolicyLink: !!r.editorialPolicyLink,
     footnotes: r.footnotes || 0,
@@ -139,9 +153,25 @@ Return ONLY a JSON object in exactly this shape:
   "references": [ { "url": "cited url", "verdict": one of ${JSON.stringify(REF_VERDICTS)}, "note": "does it support the citing sentence? source quality?" } ],
   "studies": [ { "mention": "how the page mentions it", "identified": "the actual study if you can identify it, else empty", "problems": "missing citation, overstated, outdated, misquoted… or empty", "fix": "" } ],
   "compliance": [ { "area": "copyright|license|privacy|consent|disclosure|children|disclaimer|accessibility|trademark|terms", "status": "ok|risk|missing", "note": "specific to this page", "fix": "" } ],
-  "findings": [ { "severity": "high|medium|low", "area": one of ${JSON.stringify(checks)}, "finding": "", "fix": "" } ]
+  "findings": [ { "severity": "high|medium|low", "area": one of ${JSON.stringify(checks)}, "finding": "", "fix": "" } ]${
+    checks.includes('ymyl')
+      ? `,
+  "ymyl": {
+    "is_ymyl": true or false,
+    "category": "health|finance|legal|safety|news|shopping|none",
+    "harm_level": "none|low|medium|high",
+    "page_quality": "lowest|low|medium|high|highest",
+    "rating": 0-100,
+    "summary": "what this page is about, who it is for and what it advises, in one or two sentences",
+    "consensus": "agrees|mixed|contradicts|not_applicable",
+    "eeat": { "experience": 0-100, "expertise": 0-100, "authoritativeness": 0-100, "trust": 0-100 },
+    "strengths": [ "what the page already does well" ],
+    "recommendations": [ { "priority": "high|medium|low", "area": "expertise|sources|accuracy|safety|disclaimer|freshness|transparency|content|ux", "issue": "the problem, specific to this article", "quote": "the exact sentence from the page it concerns, or empty", "fix": "the concrete change: rewritten sentence, section to add, source to cite, reviewer to add" } ]
+  }`
+      : ''
+  }
 }
-Claims: up to 15, most important or riskiest first. References: one entry per provided reference (up to 15). Compliance: only areas relevant to the checks requested. Findings: 3–10, most important first. Use empty arrays where nothing applies.`,
+${checks.includes('ymyl') ? 'YMYL: decide the category and harm level from the page itself (the crawl data is a hint, not the answer). Fiction, recipes and entertainment are not YMYL unless they give real health, money, legal or safety advice. Rate page_quality and rating against the YMYL standard for that harm level: the higher the harm, the more expertise, sourcing and accuracy are required. Give 4–10 recommendations tied to this article — quote its sentences, name the missing sections, sources and reviewers — never generic advice. For non-YMYL pages set is_ymyl false, harm_level none, and still rate the page.\n' : ''}Claims: up to 15, most important or riskiest first. References: one entry per provided reference (up to 15). Compliance: only areas relevant to the checks requested. Findings: 3–10, most important first. Use empty arrays where nothing applies.`,
   };
 }
 
@@ -200,6 +230,38 @@ function parseTrust(text) {
       }))
       .filter(f => f.finding)
       .slice(0, 12),
+    ymyl: parseYmyl(j.ymyl, num, pick, arr),
+  };
+}
+
+function parseYmyl(y, num, pick, arr) {
+  if (!y || typeof y !== 'object') return null;
+  const e = y.eeat || {};
+  return {
+    isYmyl: y.is_ymyl === true || y.is_ymyl === 'true',
+    category: pick(y.category, ['health', 'finance', 'legal', 'safety', 'news', 'shopping', 'none'], 'none'),
+    harm: pick(y.harm_level, ['none', 'low', 'medium', 'high'], 'none'),
+    quality: pick(y.page_quality, ['lowest', 'low', 'medium', 'high', 'highest'], 'medium'),
+    rating: num(y.rating),
+    summary: String(y.summary || ''),
+    consensus: pick(y.consensus, ['agrees', 'mixed', 'contradicts', 'not_applicable'], 'not_applicable'),
+    eeat: {
+      experience: num(e.experience),
+      expertise: num(e.expertise),
+      authoritativeness: num(e.authoritativeness),
+      trust: num(e.trust ?? e.trustworthiness),
+    },
+    strengths: arr(y.strengths).map(String).filter(Boolean).slice(0, 6),
+    recommendations: arr(y.recommendations)
+      .map(x => ({
+        priority: pick(x.priority, ['high', 'medium', 'low'], 'medium'),
+        area: String(x.area || ''),
+        issue: String(x.issue || ''),
+        quote: String(x.quote || ''),
+        fix: String(x.fix || ''),
+      }))
+      .filter(x => x.issue || x.fix)
+      .slice(0, 12),
   };
 }
 
@@ -215,6 +277,9 @@ function trustSummary(t) {
     nBadRefs: t.references.filter(x => ['does_not_support', 'broken', 'unreliable', 'irrelevant'].includes(x.verdict)).length,
     nRisks: t.compliance.filter(x => x.status !== 'ok').length,
     nHigh: t.findings.filter(f => f.severity === 'high').length,
+    ymyl: t.ymyl
+      ? { rating: t.ymyl.rating, harm: t.ymyl.harm, quality: t.ymyl.quality, isYmyl: t.ymyl.isYmyl, category: t.ymyl.category }
+      : null,
   };
 }
 

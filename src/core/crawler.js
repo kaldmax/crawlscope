@@ -28,6 +28,8 @@ const DEFAULT_CONFIG = {
   userAgentPreset: 'crawlscope',
   userAgent: '',
   robotsToken: '',
+  robotsOverride: '',
+  segmentsText: '', // URL segments, "Name: pattern" per line (see segments.js)
   acceptLanguage: 'en-US,en;q=0.9',
   respectRobots: true,
   followNofollow: false,
@@ -37,6 +39,7 @@ const DEFAULT_CONFIG = {
   checkImages: true,
   checkResources: false,
   crawlCanonicals: true,
+  crawlAmp: true,
   crawlHreflang: true,
   crawlPagination: true,
   crawlSitemaps: true,
@@ -45,6 +48,11 @@ const DEFAULT_CONFIG = {
   stripQuery: false,
   ignoreParams: ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid', 'msclkid'],
   renderJs: false,
+  renderDevice: 'mobile', // Google indexes the mobile version of pages
+  renderAxe: false, // accessibility audit (axe-core) on rendered pages
+  renderCoverage: false, // unused CSS / JavaScript
+  customJsText: '',
+  customJs: [], // [{ name, code }] run in each rendered page; the return value becomes a column
   renderWaitMs: 1500,
   customHeaders: {},
   basicAuthUser: '',
@@ -96,6 +104,8 @@ const KEEP_HEADERS = [
   'x-powered-by',
 ];
 
+const LOGOUT_RE = /[/?&=_-](log-?out|log-?off|sign-?out|signoff|logout\.php|wp-login\.php\?action=logout)([/?&#.]|$)/i;
+
 function kindFromType(ct, url) {
   ct = (ct || '').toLowerCase();
   if (ct.includes('html')) return 'html';
@@ -112,6 +122,101 @@ function kindFromType(ct, url) {
   return 'other';
 }
 
+/** Origin of the start URL as typed (with or without https://). */
+function startOrigin(u) {
+  try {
+    return new URL(/^https?:\/\//i.test(u) ? u : 'https://' + u).origin;
+  } catch {
+    return '';
+  }
+}
+
+/** What JavaScript changed: SEO fields that differ, and links that only exist after rendering. */
+function renderDiff(rawA, ren) {
+  const a = rawA.data,
+    b = ren.data;
+  const fields = [
+    ['title', 'Title'],
+    ['metaDescription', 'Meta description'],
+    ['canonical', 'Canonical'],
+    ['metaRobots', 'Meta robots'],
+    ['h1', 'H1'],
+    ['lang', 'Language'],
+  ];
+  const val = (d, k) => (Array.isArray(d[k]) ? d[k][0] || '' : d[k] || '');
+  const changed = {};
+  for (const [k, label] of fields)
+    if (val(a, k) !== val(b, k)) changed[k] = { label, raw: String(val(a, k)).slice(0, 300), rendered: String(val(b, k)).slice(0, 300) };
+  const rawLinks = new Set(rawA.links.map(l => l.url));
+  const jsOnly = [...new Set(ren.links.filter(l => !rawLinks.has(l.url)).map(l => l.url))];
+  const st = d => (d.schemaTypes || []).slice().sort().join(', ');
+  if (st(a) !== st(b)) changed.schemaTypes = { label: 'Structured data', raw: st(a), rendered: st(b) };
+  const hl = d => (d.hreflang || []).length;
+  if (hl(a) !== hl(b)) changed.hreflang = { label: 'Hreflang links', raw: String(hl(a)), rendered: String(hl(b)) };
+  return {
+    changed,
+    rawWords: a.wordCount || 0,
+    renderedWords: b.wordCount || 0,
+    rawLinks: rawLinks.size,
+    renderedLinks: new Set(ren.links.map(l => l.url)).size,
+    jsOnlyLinks: jsOnly.length,
+    jsOnlySample: jsOnly.slice(0, 15),
+  };
+}
+
+/** Custom JavaScript snippets: "// name: Column" starts each one (or config.customJs as [{ name, code }]). */
+function parseCustomJs(c) {
+  const out = (c.customJs || []).filter(s => s && s.name && s.code);
+  let cur = null;
+  for (const line of String(c.customJsText || '').split('\n')) {
+    const m = line.match(/^\s*\/\/\s*name\s*:\s*(.+)$/i);
+    if (m) {
+      cur = { name: m[1].trim().slice(0, 60), code: '' };
+      out.push(cur);
+    } else if (cur) cur.code += line + '\n';
+  }
+  return out.filter(s => s.code.trim()).slice(0, 10);
+}
+
+/** Keeps what the browser reported about a rendered page. */
+function storeRenderChecks(rec, r) {
+  const errs = r.consoleErrors || [];
+  const failed = r.failedRequests || [];
+  rec.renderConsoleErrors = errs.length;
+  rec.renderErrorSample = errs.slice(0, 10);
+  rec.renderFailedRequests = failed.length;
+  rec.renderFailedSample = failed.slice(0, 10);
+  rec.renderLoadMs = r.loadMs;
+  if (r.mobile) {
+    const m = r.mobile;
+    rec.mobileChecked = true;
+    rec.mobileOverflowPx = Math.max(0, m.scrollWidth - m.viewportWidth);
+    rec.mobileSmallTextPct = m.textChars ? Math.round((m.smallTextChars / m.textChars) * 100) : 0;
+    rec.mobileSmallTargets = m.smallTapTargets;
+    rec.mobileTapTargets = m.tapTargets;
+    rec.mobileTapSample = m.smallTapSample;
+    rec.mobileWideElements = m.wideElements;
+  }
+  if (r.a11y) {
+    rec.a11yChecked = true;
+    rec.a11yViolations = r.a11y;
+    const n = imp => r.a11y.filter(v => v.impact === imp).reduce((s, v) => s + v.nodes, 0);
+    rec.a11yCritical = n('critical');
+    rec.a11ySerious = n('serious');
+    rec.a11yModerate = n('moderate');
+    rec.a11yMinor = n('minor');
+    rec.a11yRules = r.a11y.length;
+  } else if (r.a11yError) rec.a11yError = r.a11yError;
+  if (r.coverage) {
+    rec.coverage = r.coverage;
+    rec.jsUnusedBytes = r.coverage.jsUnused;
+    rec.cssUnusedBytes = r.coverage.cssUnused;
+    rec.jsUnusedPct = r.coverage.jsBytes ? Math.round((r.coverage.jsUnused / r.coverage.jsBytes) * 100) : 0;
+    rec.cssUnusedPct = r.coverage.cssBytes ? Math.round((r.coverage.cssUnused / r.coverage.cssBytes) * 100) : 0;
+  }
+  if (r.custom) rec.customJs = r.custom;
+}
+
 class Crawler extends EventEmitter {
   constructor(config, opts = {}) {
     super();
@@ -119,6 +224,9 @@ class Crawler extends EventEmitter {
     this.config.thresholds = Object.assign({}, DEFAULT_CONFIG.thresholds, (config || {}).thresholds || {});
     this.config.urlOpts = { stripQuery: this.config.stripQuery, ignoreParams: this.config.ignoreParams };
     this.renderPage = opts.renderPage || null;
+    // signed-in crawls: a function giving the Cookie header for a URL. Kept out of the config,
+    // so session cookies never end up in saved crawl files.
+    this.cookiesFor = opts.cookiesFor || null;
     this.records = [];
     this.byUrl = new Map();
     this.links = [];
@@ -194,7 +302,18 @@ class Crawler extends EventEmitter {
   passesFilters(url) {
     if (this.includeRe.length && !this.includeRe.some(r => r.test(url))) return false;
     if (this.excludeRe.some(r => r.test(url))) return false;
+    // while signed in, following a "log out" link would end the session
+    if (this.cookiesFor && !this.config.followLogoutLinks && LOGOUT_RE.test(url)) return false;
     return true;
+  }
+
+  cookieHeader(url) {
+    if (!this.cookiesFor || !this.isInternal(url)) return null;
+    try {
+      return this.cookiesFor(url) || null;
+    } catch {
+      return null;
+    }
   }
 
   getOrCreate(url, depth, expected) {
@@ -405,6 +524,13 @@ class Crawler extends EventEmitter {
   /* ------------------------------------------------------------------ */
   async getRobots(origin) {
     if (this.robots.has(origin)) return this.robots.get(origin);
+    // a custom robots.txt from Configuration replaces the live one for the crawled site only
+    if (this.config.robotsOverride && origin === startOrigin(this.config.startUrl)) {
+      const text = String(this.config.robotsOverride);
+      const p = Promise.resolve({ status: 200, text, custom: true, parser: robotsParser(origin + '/robots.txt', text) });
+      this.robots.set(origin, p);
+      return p;
+    }
     const p = (async () => {
       try {
         const res = await this.request(origin + '/robots.txt', 'GET', { readBody: true, maxBytes: 512 * 1024 });
@@ -420,6 +546,7 @@ class Crawler extends EventEmitter {
 
   async loadSiteFiles(origin, explicitSitemaps, skipSitemaps) {
     const rb = await this.getRobots(origin);
+    this.site.robotsCustom = !!rb.custom;
     this.site.robotsTxt = rb.text;
     this.site.robotsStatus = rb.status;
     // llms.txt (GEO)
@@ -440,6 +567,19 @@ class Crawler extends EventEmitter {
       } catch (e) {
         this.site[key] = { url: origin + file, status: 0, found: false, size: 0, text: '' };
       }
+    }
+    // A made-up URL that cannot exist: a site that answers it with 200 serves soft 404s for every missing page.
+    try {
+      const probeUrl = origin + '/crawlscope-missing-page-' + Math.random().toString(36).slice(2, 10);
+      const r = await this.request(probeUrl, 'GET', { readBody: true, maxBytes: 2 * 1024 * 1024 });
+      const probe = { url: probeUrl, status: r.status, location: r.headers.location || '' };
+      if (r.status === 200 && /html/i.test(r.headers['content-type'] || '') && r.text) {
+        const { data } = analyzeHtml(r.text, probeUrl, { headers: r.headers, config: this.config });
+        Object.assign(probe, { title: data.title, simhash: data.simhash, contentHash: data.contentHash, words: data.wordCount });
+      }
+      this.site.notFoundProbe = probe;
+    } catch {
+      this.site.notFoundProbe = null;
     }
     // robots.txt summary
     const lines = (rb.text || '')
@@ -551,6 +691,8 @@ class Crawler extends EventEmitter {
     const headers = { ...(this.config.customHeaders || {}) };
     const auth = this.authHeader(url);
     if (auth) headers.Authorization = auth;
+    const cookie = this.cookieHeader(url);
+    if (cookie) headers.Cookie = cookie;
     return headers;
   }
 
@@ -565,6 +707,8 @@ class Crawler extends EventEmitter {
     };
     const auth = this.authHeader(url);
     if (auth) headers.Authorization = auth;
+    const cookie = this.cookieHeader(url);
+    if (cookie) headers.Cookie = cookie;
     const t0 = Date.now();
     const res = await fetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(c.timeoutMs) });
     const ttfb = Date.now() - t0;
@@ -665,7 +809,7 @@ class Crawler extends EventEmitter {
     }
     rec.status = res.status;
     rec.statusText = res.statusText || '';
-    rec.headers = pickHeaders(res.headers);
+    rec.headers = pickHeaders(res.headers, !!this.cookiesFor);
     rec.contentType = (res.headers['content-type'] || '').split(';')[0].trim();
     rec.kind = kindFromType(rec.contentType, rec.url);
     rec.size = res.size || 0;
@@ -702,12 +846,22 @@ class Crawler extends EventEmitter {
     if (c.renderJs && this.renderPage) {
       try {
         const t0 = Date.now();
-        const r = await this.renderPage(rec.url, {
-          userAgent: this.ua,
-          waitMs: c.renderWaitMs,
-          timeoutMs: c.timeoutMs,
-          headersFor: u => this.extraHeaders(u),
-        });
+        const cap = (c.timeoutMs || 20000) + (c.renderWaitMs || 0) + 60000;
+        let capTimer;
+        const r = await Promise.race([
+          new Promise(
+            (_, rej) => (capTimer = setTimeout(() => rej(new Error('Rendering took longer than ' + Math.round(cap / 1000) + ' s')), cap)),
+          ),
+          this.renderPage(rec.url, {
+            userAgent: this.ua,
+            waitMs: c.renderWaitMs,
+            timeoutMs: c.timeoutMs,
+            headersFor: u => this.extraHeaders(u),
+            device: c.renderDevice || 'desktop',
+            checks: { axe: !!c.renderAxe, coverage: !!c.renderCoverage, customJs: this.customJs || (this.customJs = parseCustomJs(c)) },
+          }),
+        ]).finally(() => clearTimeout(capTimer));
+        if (r) storeRenderChecks(rec, r);
         // loadedUrl is where the server sent the browser; if the URL changed after that, JavaScript moved it
         const loaded = r && r.loadedUrl ? normalizeUrl(r.loadedUrl, undefined, c.urlOpts) : rec.url;
         const final = r && r.finalUrl ? normalizeUrl(r.finalUrl, undefined, c.urlOpts) : null;
@@ -726,6 +880,18 @@ class Crawler extends EventEmitter {
     const { data, links, images, resources } = analyzeHtml(html, rec.url, { headers: res.headers, config: c });
     Object.assign(rec, data);
     if (rec.rendered) {
+      try {
+        const rawA = analyzeHtml(raw, rec.url, {
+          headers: res.headers,
+          config: { ...c, spellCheck: false, customExtraction: [], customSearch: [] },
+        });
+        rec.renderDiff = renderDiff(rawA, { data, links });
+        rec.renderChanged = Object.values(rec.renderDiff.changed).map(x => x.label);
+        rec.jsOnlyLinks = rec.renderDiff.jsOnlyLinks;
+      } catch {}
+    }
+    if (rec.renderDiff) rec.rawWordCount = rec.renderDiff.rawWords;
+    else if (rec.rendered) {
       const rawBody = raw
         .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, ' ')
         .replace(/<[^>]+>/g, ' ');
@@ -779,6 +945,7 @@ class Crawler extends EventEmitter {
     };
     if (rec.canonical && rec.canonical !== rec.url) crawlExtra(rec.canonical, 'canonical', c.crawlCanonicals);
     for (const h of rec.hreflang || []) if (h.href !== rec.url) crawlExtra(h.href, 'hreflang', c.crawlHreflang);
+    crawlExtra(rec.amphtml, 'amphtml', c.crawlAmp !== false);
     crawlExtra(rec.relNext, 'pagination', c.crawlPagination);
     crawlExtra(rec.relPrev, 'pagination', c.crawlPagination);
     if (rec.metaRefreshUrl && rec.metaRefreshUrl !== rec.url) crawlExtra(rec.metaRefreshUrl, 'meta-refresh', true);
@@ -880,9 +1047,15 @@ function computeIndexability(rec) {
   rec.indexable = !s;
 }
 
-function pickHeaders(h) {
+function pickHeaders(h, signedIn) {
   const out = {};
   for (const k of KEEP_HEADERS) if (h[k] !== undefined) out[k] = h[k];
+  // a signed-in crawl may be handed a refreshed session: keep cookie names, never values
+  if (signedIn && out['set-cookie'])
+    out['set-cookie'] = String(out['set-cookie'])
+      .split(/,(?=\s*[^;,=\s]+=)/)
+      .map(c => c.split('=')[0].trim() + '=(hidden: signed-in crawl)')
+      .join(', ');
   return out;
 }
 
@@ -928,4 +1101,4 @@ function safeRe(p) {
   }
 }
 
-module.exports = { Crawler, DEFAULT_CONFIG, computeIndexability };
+module.exports = { Crawler, DEFAULT_CONFIG, computeIndexability, parseCustomJs, renderDiff };

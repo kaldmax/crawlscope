@@ -1,6 +1,6 @@
 'use strict';
 /* Progress: crawl history from PostgreSQL — trends, fixed / new / still-open issues between crawls. Global: ProgressUI */
-/* global cs, Views, App, S, esc, setTab, openConfig, tcls, Explorer */
+/* global cs, Views, App, S, esc, setTab, openConfig, tcls, Explorer, Gate */
 
 const PG = { status: null, sites: null, site: '', crawls: null, a: null, b: null, diff: null, busy: false, filter: 'open' };
 const d0 = v => (v ? new Date(v) : null);
@@ -44,6 +44,8 @@ const ProgressUI = {
     if (PG.site && (!PG.crawls || force)) {
       const r = await cs.dbCrawls(PG.site);
       PG.crawls = r.ok ? r.crawls : [];
+      PG.steps = r.ok ? r.steps || {} : {};
+      PG.openId = r.ok ? r.openId : null;
       const n = PG.crawls.length;
       PG.a = n >= 2 ? PG.crawls[n - 2].id : null;
       PG.b = n ? PG.crawls[n - 1].id : null;
@@ -54,6 +56,17 @@ const ProgressUI = {
       PG.diff = r.ok ? r.diff : null;
       if (!r.ok) App.toast(r.error, 'bad');
     }
+  },
+  /** Opens a saved crawl session in the window. */
+  async open(id) {
+    if (S.state === 'running' || S.state === 'paused') return App.toast('Stop the crawl that is running first', 'bad');
+    App.toast('Opening the crawl…');
+    const r = await cs.dbOpen({ id });
+    if (!r.ok) return App.toast(r.error, 'bad');
+    PG.openId = r.id;
+    const c = (PG.crawls || []).find(x => x.id === r.id);
+    App.toast(`Opened the crawl of ${c ? fdate(c.finished_at) : '#' + r.id}: ${(r.crawled || 0).toLocaleString()} URLs`, 'good');
+    setTab('dashboard');
   },
   async save() {
     const r = await cs.dbSave({});
@@ -67,12 +80,13 @@ const ProgressUI = {
 };
 window.ProgressUI = ProgressUI;
 cs.onDbSaved(r => {
-  if (r.error) return App.toast('Could not save the crawl to PostgreSQL: ' + r.error, 'bad');
+  if (r.error) return App.toast('Could not save the crawl to the history: ' + r.error, 'bad');
   App.toast(`Crawl saved to history — see the Progress tab`, 'good');
   PG.crawls = null;
   PG.sites = null;
   PG.site = r.site;
   if (S.tab === 'progress') Views.progress(document.querySelector('#customView'));
+  if (typeof pdRefresh === 'function') pdRefresh();
 });
 
 function trendChart(crawls, series) {
@@ -96,14 +110,53 @@ function trendChart(crawls, series) {
     <div class="lleg">${series.map(([k, color, , label]) => `<span><i style="background:${color}"></i>${label}</span>`).join('')}</div>`;
 }
 
+/** Every saved crawl of the site, newest first, with what changed since the crawl before it. */
+function sessionsCard(crawls) {
+  if (!crawls.length) return '';
+  const steps = PG.steps || {};
+  const by = new Map(crawls.map(c => [c.id, c]));
+  const n = v => (v == null ? '–' : Number(v).toLocaleString());
+  const rows = crawls
+    .slice()
+    .reverse()
+    .map(c => {
+      const st = steps[c.id];
+      const p = st ? by.get(st.prev) : null;
+      const open = PG.openId === c.id;
+      const diff = st
+        ? `<td class="r">${st.fixed ? `<b class="good-t">${st.fixed}</b>${st.fixedHigh ? ` <span class="small muted">(${st.fixedHigh} high)</span>` : ''}` : '<span class="muted">0</span>'}</td>
+           <td class="r">${st.added ? `<b class="bad-t">${st.added}</b>${st.addedHigh ? ` <span class="small muted">(${st.addedHigh} high)</span>` : ''}` : '<span class="muted">0</span>'}</td>`
+        : '<td class="r muted" colspan="2">first crawl</td>';
+      return `<tr class="${open ? 'pg-open' : ''}">
+        <td>${esc(fdate(c.finished_at))}${c.label ? ` <span class="vchip">${esc(c.label)}</span>` : ''}${open ? ' <span class="vchip good">open now</span>' : ''}</td>
+        <td class="r">${n(c.urls)}</td>
+        <td class="r"><b class="${tcls(c.health)}">${n(c.health)}</b> ${p ? chg(p.health, c.health) : ''}</td>
+        <td class="r">${n(c.high_issues)} ${p ? chg(p.high_issues, c.high_issues, true) : ''}</td>
+        <td class="r">${n(c.issue_urls)} ${p ? chg(p.issue_urls, c.issue_urls, true) : ''}</td>
+        ${diff}
+        <td class="r">${n(c.geo)} · ${n(c.aeo)} · ${n(c.aio)}</td>
+        <td class="r">${c.gsc_clicks != null ? n(c.gsc_clicks) + ' ' + (p ? chg(p.gsc_clicks, c.gsc_clicks) : '') : '–'}</td>
+        <td class="r nowrap">${
+          c.has_data
+            ? open
+              ? ''
+              : `<button class="btn small primary" data-open="${c.id}">Open</button>`
+            : '<span class="muted small" title="Saved before CrawlScope kept the full data of each crawl">summary only</span>'
+        } <button class="btn small" data-del="${c.id}" title="Delete this crawl from the history">Delete</button></td></tr>`;
+    })
+    .join('');
+  return `<div class="card"><div class="ai-res-h"><h4>Crawl sessions</h4><span class="muted small">${crawls.length} saved · each one keeps its full data. Open one to browse its pages, issues and reports as they were then.</span></div>
+    <table class="tbl pg-sessions"><thead><tr><th>Crawled</th><th class="r">URLs</th><th class="r">SEO health</th><th class="r">High-priority</th><th class="r">Affected URLs</th><th class="r">Issue types fixed</th><th class="r">New issue types</th><th class="r">GEO · AEO · AIO</th><th class="r">Clicks</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="muted small">Changes are against the crawl before it: ▲▼ arrows are green when things got better.</div></div>`;
+}
+
 Views.progress = async function (el) {
   if (!PG.status) el.innerHTML = '<div class="dash"><div class="card muted">Loading history…</div></div>';
   await ProgressUI.load();
   if (S.tab !== 'progress') return;
   const st = PG.status || {};
   if (!st.connected) {
-    el.innerHTML = `<div class="dash"><div class="card ai-empty pg-cta"><h4>Track your SEO progress over time</h4><p class="muted">Connect a PostgreSQL database and every finished crawl is saved there. This tab then shows which issues you fixed, which are new, which are still open (and for how long), and how health, GEO / AEO / AIO, trust and Google clicks move between crawls.</p><div class="btnrow"><button class="btn primary" data-act="db-setup">Connect PostgreSQL…</button></div></div></div>`;
-    el.querySelector('[data-act="db-setup"]').onclick = () => openConfig('database');
+    el.innerHTML = `<div class="dash"><div class="card ai-empty pg-cta"><h4>Crawl history is not available</h4><p class="muted">CrawlScope can't reach its server right now, so saved crawls can't be shown. Check your internet connection; this tab fills in again once the server is back.</p></div></div>`;
     return;
   }
   const crawls = PG.crawls || [];
@@ -134,8 +187,8 @@ Views.progress = async function (el) {
     return m ? m.name : id;
   };
   el.innerHTML = `<div class="dash">
-    <div class="card"><div class="ai-res-h"><h4>Progress history</h4><span class="muted small">PostgreSQL · ${esc(st.database)} on ${esc(st.host)} · ${st.autoSave ? 'every finished crawl is saved automatically' : 'auto-save is off'}</span><div class="spacer"></div>
-      <button class="btn" data-act="save" ${S.result ? '' : 'disabled'}>Save current crawl</button><button class="btn small" data-act="db-settings">Database settings…</button></div>
+    <div class="card"><div class="ai-res-h"><h4>Progress between crawls</h4><span class="muted small">${typeof Gate !== 'undefined' && Gate.pid ? 'every crawl of this project is saved' : st.autoSave ? 'every finished crawl is saved automatically' : 'auto-save is off'}</span><div class="spacer"></div>
+      <button class="btn" data-act="save" ${S.result && !PG.openId ? '' : 'disabled'}>Save current crawl</button></div>
       ${PG.error ? `<div class="bad-t">${esc(PG.error)}</div>` : ''}
       ${
         (PG.sites || []).length
@@ -144,6 +197,7 @@ Views.progress = async function (el) {
           : `<p class="muted">No crawls saved yet. ${S.result ? 'Click <b>Save current crawl</b>, or finish a new crawl.' : 'Finish a crawl and it is saved here automatically.'}</p>`
       }
     </div>
+    ${sessionsCard(crawls)}
     ${last ? `<div class="kpis">${kpi('SEO health', 'health')}${kpi('Issue types', 'issue_types', true)}${kpi('High-priority issues', 'high_issues', true)}${kpi('Affected URLs', 'issue_urls', true)}${kpi('Indexable pages', 'indexable')}${kpi('GEO · AEO · AIO', 'geo', false, () => `${last.geo ?? '–'} · ${last.aeo ?? '–'} · ${last.aio ?? '–'}`)}${last.trust != null ? kpi('Trust signals', 'trust') : ''}${last.gsc_clicks != null ? kpi('Google clicks', 'gsc_clicks') : ''}${last.ga_sessions != null ? kpi('GA4 sessions', 'ga_sessions') : ''}</div>` : ''}
     ${
       crawls.length
@@ -174,28 +228,16 @@ Views.progress = async function (el) {
             .join('')}</div>
       ${shown.length ? `<table class="tbl pg-t"><thead><tr><th>Priority</th><th>Issue</th><th>Category</th><th class="r">Before</th><th class="r">Now</th><th class="r">Change</th>${PG.filter === 'open' ? '<th>Open for</th>' : ''}</tr></thead><tbody>${shown.map(i => `<tr class="click" data-iss="${esc(i.id)}"><td><span class="pri ${i.priority}">${i.priority}</span></td><td><b>${esc(i.name)}</b>${i.change === 'new' ? ' <span class="vchip bad">new</span>' : i.change === 'fixed' ? ' <span class="vchip good">fixed</span>' : ''}</td><td class="muted">${esc(i.category)}</td><td class="r">${i.before.toLocaleString()}</td><td class="r">${i.after.toLocaleString()}</td><td class="r">${chg(i.before, i.after, true)}</td>${PG.filter === 'open' ? `<td class="muted">${i.openSince ? `${ago(i.openSince)} <span class="small">(since ${esc(new Date(i.openSince).toLocaleDateString())})</span>` : ''}</td>` : ''}</tr>`).join('')}</tbody></table>` : '<div class="muted pad">Nothing here.</div>'}</div>
       <div class="cards2"><div>
-        ${pageList('Pages where issues were fixed', D.pages.fixed, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${esc(decodeURI(p.url))}<div class="small good-t">${p.issues.map(iname).map(esc).join(' · ')}</div></td></tr>`)}
-        ${pageList('New pages', D.pages.added, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${esc(decodeURI(p.url))}</td><td class="r">${p.status}</td></tr>`)}
+        ${pageList('Pages where issues were fixed', D.pages.fixed, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${lnkDrill(p.url)}<div class="small good-t">${p.issues.map(iname).map(esc).join(' · ')}</div></td></tr>`)}
+        ${pageList('New pages', D.pages.added, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${lnkDrill(p.url)}</td><td class="r">${p.status}</td></tr>`)}
       </div><div>
-        ${pageList('Pages with new issues', D.pages.broke, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${esc(decodeURI(p.url))}<div class="small bad-t">${p.issues.map(iname).map(esc).join(' · ')}</div></td></tr>`)}
-        ${pageList('Status code changes', D.pages.statusChanged, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${esc(decodeURI(p.url))}</td><td class="r">${p.before} → <b class="${p.after >= 400 || p.after === 0 ? 'bad-t' : 'good-t'}">${p.after}</b></td></tr>`)}
-        ${pageList('Pages no longer found', D.pages.removed, p => `<tr><td class="u">${esc(decodeURI(p.url))}</td><td class="r">${p.status}</td></tr>`)}
+        ${pageList('Pages with new issues', D.pages.broke, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${lnkDrill(p.url)}<div class="small bad-t">${p.issues.map(iname).map(esc).join(' · ')}</div></td></tr>`)}
+        ${pageList('Status code changes', D.pages.statusChanged, p => `<tr class="click" data-url="${esc(p.url)}"><td class="u">${lnkDrill(p.url)}</td><td class="r">${p.before} → <b class="${p.after >= 400 || p.after === 0 ? 'bad-t' : 'good-t'}">${p.after}</b></td></tr>`)}
+        ${pageList('Pages no longer found', D.pages.removed, p => `<tr><td class="u">${lnk(p.url)}</td><td class="r">${p.status}</td></tr>`)}
       </div></div>`
         : crawls.length === 1
           ? '<div class="card muted">One crawl saved. Crawl again after making changes to see what got fixed.</div>'
           : ''
-    }
-    ${
-      crawls.length
-        ? `<div class="card"><h4>Saved crawls</h4><table class="tbl"><thead><tr><th>Date</th><th class="r">URLs</th><th class="r">Health</th><th class="r">Issue types</th><th class="r">High</th><th class="r">GEO</th><th class="r">AEO</th><th class="r">AIO</th><th class="r">Clicks</th><th></th></tr></thead><tbody>${crawls
-            .slice()
-            .reverse()
-            .map(
-              c =>
-                `<tr><td>${esc(fdate(c.finished_at))}</td><td class="r">${c.urls}</td><td class="r"><b class="${tcls(c.health)}">${c.health ?? '–'}</b></td><td class="r">${c.issue_types}</td><td class="r">${c.high_issues}</td><td class="r">${c.geo ?? '–'}</td><td class="r">${c.aeo ?? '–'}</td><td class="r">${c.aio ?? '–'}</td><td class="r">${c.gsc_clicks ?? '–'}</td><td class="r"><button class="btn small" data-del="${c.id}">Delete</button></td></tr>`,
-            )
-            .join('')}</tbody></table></div>`
-        : ''
     }
   </div>`;
   const on = (sel, fn) =>
@@ -207,7 +249,6 @@ Views.progress = async function (el) {
         }),
     );
   on('[data-act="save"]', () => ProgressUI.save());
-  on('[data-act="db-settings"]', () => openConfig('database'));
   on('[data-f]', b => {
     PG.filter = b.dataset.f;
     Views.progress(el);
@@ -220,6 +261,7 @@ Views.progress = async function (el) {
     if (r) Explorer.open(r.id);
     else cs.openExternal(b.dataset.url);
   });
+  on('[data-open]', b => ProgressUI.open(Number(b.dataset.open)));
   on('[data-del]', async b => {
     if (!confirm('Delete this saved crawl from the database? This cannot be undone.')) return;
     const r = await cs.dbRemove(Number(b.dataset.del));
@@ -251,82 +293,6 @@ Views.progress = async function (el) {
   }
 };
 
-/* ---- Configuration › Database ---- */
-function dbCfgHtml() {
-  const s = PG.status || {};
-  return `<div class="db-cfg"><h4>PostgreSQL crawl history</h4><p class="muted">Every finished crawl is saved to your database (scores, issues and pages). The <b>Progress</b> tab compares crawls to show what was fixed, what is new and what is still open. CrawlScope creates its own tables in the schema below.</p>
-    ${
-      s.connected
-        ? `<div class="src-row"><div><span class="good-t">● Connected</span> ${esc(s.user)}@${esc(s.host)}/${esc(s.database)} · schema <code>${esc(s.schema)}</code>${s.fromEnv ? ' · <b>development database from .env (Docker)</b>. Connect below to use your live server instead.' : ''}</div><button class="btn small" id="dbDisc">Disconnect</button></div>
-      <label class="cb"><input type="checkbox" id="dbAuto" ${s.autoSave ? 'checked' : ''}><span><b>Save every finished crawl automatically</b></span></label>`
-        : ''
-    }
-    <div class="g3"><label class="fl">Host<input id="dbHost" value="${esc(s.connected && !s.fromEnv && s.host !== '(connection string)' ? s.host.split(':')[0] : '')}" placeholder="db.example.com"></label><label class="fl">Port<input id="dbPort" type="number" value="${esc(s.connected && !s.fromEnv && s.host.includes(':') ? s.host.split(':')[1] : '5432')}"></label><label class="fl">Database<input id="dbName" value="${esc(s.fromEnv ? '' : s.database || '')}" placeholder="e.g. seo"></label>
-      <label class="fl">User<input id="dbUser" value="${esc(s.fromEnv ? '' : s.user || '')}"></label><label class="fl">Password<input id="dbPass" type="password" placeholder="${s.hasPassword && !s.fromEnv ? '•••••••• (saved — leave blank to keep)' : ''}"></label><label class="fl">SSL<select id="dbSsl">${[
-        ['disable', 'Off (local)'],
-        ['require', 'Required (hosted, e.g. Supabase, Neon, RDS)'],
-        ['verify', 'Required + verify certificate'],
-      ]
-        .map(([v, l]) => `<option value="${v}" ${s.ssl === v ? 'selected' : ''}>${l}</option>`)
-        .join('')}</select></label>
-      <label class="fl">Schema<input id="dbSchema" value="${esc(s.schema || 'crawlscope')}"></label></div>
-    <label class="fl">…or a connection string (overrides the fields above)<input id="dbUrl" placeholder="postgres://user:password@host:5432/database"></label>
-    <div class="btnrow"><button class="btn" id="dbTest">Test connection</button><button class="btn primary" id="dbConn">${s.connected && !s.fromEnv ? 'Update connection' : 'Connect'}</button><span class="muted small" id="dbMsg">Settings and password are stored encrypted in your macOS keychain.</span></div></div>`;
-}
-function bindDbCfg() {
-  const m = document.querySelector('#modal .db-cfg');
-  if (!m) return;
-  const $q = s => m.querySelector(s);
-  const read = () => ({
-    host: $q('#dbHost').value.trim(),
-    port: Number($q('#dbPort').value) || 5432,
-    database: $q('#dbName').value.trim(),
-    user: $q('#dbUser').value.trim(),
-    password: $q('#dbPass').value || ((PG.status || {}).hasPassword && !(PG.status || {}).fromEnv ? '__keep__' : ''),
-    ssl: $q('#dbSsl').value,
-    schema: $q('#dbSchema').value.trim() || 'crawlscope',
-    connectionString: $q('#dbUrl').value.trim() || undefined,
-    autoSave: $q('#dbAuto') ? $q('#dbAuto').checked : true,
-  });
-  const msg = (t, cls) => {
-    $q('#dbMsg').className = 'small ' + (cls || 'muted');
-    $q('#dbMsg').textContent = t;
-  };
-  $q('#dbTest').onclick = async () => {
-    msg('Testing…');
-    const r = await cs.dbTest(read());
-    if (!r.ok) return msg(r.error, 'bad-t');
-    msg(`✓ ${r.info.version} · ${r.info.database} as ${r.info.user} · ${r.info.crawls} saved crawls`, 'good-t');
-  };
-  $q('#dbConn').onclick = async () => {
-    msg('Connecting…');
-    const r = await cs.dbConnect(read());
-    if (!r.ok) return msg(r.error, 'bad-t');
-    PG.status = r.status;
-    PG.sites = null;
-    PG.crawls = null;
-    msg(`✓ Connected · ${r.info.crawls} saved crawls`, 'good-t');
-    App.toast('PostgreSQL connected', 'good');
-    m.outerHTML = dbCfgHtml();
-    bindDbCfg();
-  };
-  const dd = $q('#dbDisc');
-  if (dd)
-    dd.onclick = async () => {
-      PG.status = await cs.dbDisconnect();
-      PG.sites = null;
-      PG.crawls = null;
-      m.outerHTML = dbCfgHtml();
-      bindDbCfg();
-    };
-  const au = $q('#dbAuto');
-  if (au)
-    au.onchange = async () => {
-      PG.status = await cs.dbAutoSave(au.checked);
-    };
-}
-window.dbCfgHtml = dbCfgHtml;
-window.bindDbCfg = bindDbCfg;
 cs.dbStatus().then(s => {
   PG.status = s;
 });

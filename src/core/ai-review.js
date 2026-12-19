@@ -9,7 +9,12 @@ function pickPages(records, opts) {
   const html = records.filter(r => r.internal && r.kind === 'html' && r.status === 200 && r.state === 'done');
   let list;
   if (opts.scope === 'issues') list = html.slice().sort((a, b) => (b.issues || []).length - (a.issues || []).length);
-  else if (opts.scope === 'all') list = html.slice().sort((a, b) => (a.depth ?? 99) - (b.depth ?? 99));
+  else if (opts.scope === 'ymyl') {
+    const lv = { high: 3, medium: 2, low: 1 };
+    list = html
+      .filter(r => lv[r.ymylLevel])
+      .sort((a, b) => lv[b.ymylLevel] - lv[a.ymylLevel] || (a.ymylScore ?? 100) - (b.ymylScore ?? 100));
+  } else if (opts.scope === 'all') list = html.slice().sort((a, b) => (a.depth ?? 99) - (b.depth ?? 99));
   else list = html.filter(r => r.indexable).sort((a, b) => (b.linkScore || 0) - (a.linkScore || 0));
   if (opts.skipDone) list = list.filter(r => !opts.skipDone.has(r.id));
   return list.slice(0, Math.max(1, Math.min(500, Number(opts.max) || 25)));

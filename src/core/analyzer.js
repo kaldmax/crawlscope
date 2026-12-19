@@ -3,7 +3,12 @@
  * Parses an HTML document and extracts every on-page SEO / GEO / AEO signal.
  */
 const cheerio = require('cheerio');
+const xpath = require('xpath');
+const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 const { extractTrust } = require('./trust');
+const spelling = require('./spelling');
+const { pageTerms } = require('./topics');
+const { understandContent, ymylSignals, ymylRate } = require('./ymyl');
 const { normalizeUrl, collapseWs, wordsOf, pixelWidth, fleschReadingEase, md5, simhash } = require('./utils');
 
 const QUESTION_RE =
@@ -202,7 +207,43 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
   });
   data.relNext = norm($('link[rel="next" i]').attr('href')) || '';
   data.relPrev = norm($('link[rel="prev" i]').attr('href')) || '';
+  // infinite scroll / "Load more": content that only appears through a button or scrolling, not a link
+  const LOAD_MORE_RE =
+    /^\s*(load|show|view|see)\s+more\b|^\s*more\s+(results|products|posts|articles|items)\b|عرض المزيد|تحميل المزيد|^\s*المزيد\s*$|mehr (laden|anzeigen)|voir plus|cargar más|ver más|carica altri/i;
+  let loadMore = false;
+  $('button, a, [role="button"]').each((i, el) => {
+    if (loadMore || i > 4000) return false;
+    const e = $(el);
+    const href = (e.attr('href') || '').trim();
+    if (e.is('a') && href && !/^(#|javascript:)/i.test(href)) return; // a real link can be followed
+    if (LOAD_MORE_RE.test(e.text().slice(0, 80))) loadMore = true;
+  });
+  if (!loadMore)
+    loadMore =
+      $(
+        '[data-infinite-scroll], [class*="infinite-scroll" i], [class*="infinite_scroll" i], [id*="infinite-scroll" i], [class*="infinitescroll" i]',
+      ).length > 0;
+  data.loadMore = loadMore;
+  data.paginationLinks = $('a[href]').filter((i, el) => /[?&](page|paged|pg|p)=\d+|\/page\/\d+/i.test($(el).attr('href') || '')).length;
   data.amphtml = norm($('link[rel="amphtml" i]').attr('href')) || '';
+  // an AMP page: <html amp> or <html ⚡>; list the required parts it is missing
+  const htmlTag = $('html').get(0);
+  data.isAmp = !!(htmlTag && htmlTag.attribs && ('amp' in htmlTag.attribs || '⚡' in htmlTag.attribs));
+  if (data.isAmp) {
+    const miss = [];
+    if (!$('script[src="https://cdn.ampproject.org/v0.js"]').length) miss.push('AMP runtime script (cdn.ampproject.org/v0.js)');
+    if (!$('style[amp-boilerplate]').length) miss.push('<style amp-boilerplate>');
+    if (!$('meta[name="viewport" i]').length) miss.push('meta viewport');
+    if (!/utf-?8/i.test($('meta[charset]').attr('charset') || '')) miss.push('<meta charset="utf-8">');
+    if (!$('link[rel="canonical" i]').length) miss.push('canonical link to the regular page');
+    if (
+      $('script:not([type]),script[type="text/javascript"]').filter((i, el) => !/cdn\.ampproject\.org/.test($(el).attr('src') || '')).length
+    )
+      miss.push('no custom JavaScript (found <script> tags)');
+    const css = $('style[amp-custom]').text();
+    if (css.length > 75000) miss.push(`custom CSS under 75 KB (found ${Math.round(css.length / 1024)} KB)`);
+    data.ampProblems = miss;
+  }
 
   // ---------- social ----------
   data.og = {};
@@ -247,13 +288,22 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
       data.microdataTypes.push(x);
     });
   });
+  data.rdfaTypes = [];
   $('[typeof]').each((i, el) =>
     ($(el).attr('typeof') || '')
       .split(/\s+/)
       .filter(Boolean)
-      .forEach(x => types.add(x.replace(/^schema:/, ''))),
+      .forEach(x => {
+        const t = x.replace(/^(schema:|https?:\/\/schema\.org\/)/, '');
+        types.add(t);
+        data.rdfaTypes.push(t);
+      }),
   );
   data.schemaTypes = [...types];
+  data.sdFormats = [data.jsonLd.length && 'JSON-LD', data.microdataTypes.length && 'Microdata', data.rdfaTypes.length && 'RDFa'].filter(
+    Boolean,
+  );
+  Object.assign(data, productInfo($, entities));
   data.schemaProblems = validateSchema(entities);
   data.schemaErrors = data.jsonLdErrors.length + data.schemaProblems.filter(p => p.severity === 'error').length;
   data.schemaWarnings = data.schemaProblems.filter(p => p.severity === 'warning').length;
@@ -281,6 +331,11 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
   $('a[href], area[href]').each((i, el) => {
     const $el = $(el);
     const href = $el.attr('href');
+    // Cloudflare email obfuscation: the link is a mailto that only works with JavaScript; crawlers get a 404
+    if (/\/cdn-cgi\/l\/email-protection/i.test(href || '')) {
+      data.emailProtectionLinks = (data.emailProtectionLinks || 0) + 1;
+      return;
+    }
     const url = norm(href);
     if (!url) return;
     const rel = ($el.attr('rel') || '').toLowerCase();
@@ -298,6 +353,7 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
       alt: imgAlt || '',
       imageLink: !!$el.find('img').length,
       inContent: contentRoot.length ? $.contains(contentRoot[0], el) : !$el.closest('nav,header,footer,aside').length,
+      where: linkPosition($, $el, contentRoot),
       targetBlankUnsafe: target === '_blank' && !/noopener|noreferrer/.test(rel),
       nonDescriptive: NON_DESCRIPTIVE_ANCHORS.has(
         anchor
@@ -375,6 +431,24 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
   data.lorem = /lorem ipsum/i.test(bodyText);
   const sentences = contentText.split(/(?<=[.!?])\s+/).filter(s => wordsOf(s).length > 2);
   data.avgSentenceWords = sentences.length ? Math.round(contentWords.length / sentences.length) : 0;
+
+  // what the page is about, for topic clusters and link opportunities
+  const blocks = textBlocks($, mainEl);
+  // competitor comparisons check where a keyword appears in the text, so they keep it
+  if (config.keepText) data.contentText = contentText.slice(0, 40000);
+  data.topicTerms = pageTerms({ title: data.title, h1: (data.h1 || [])[0] || '', h2: data.h2 || [], text: blocks.join('\n') });
+
+  // spelling (English pages; offline dictionaries)
+  if (config.spellCheck !== false && spelling.isEnglishPage(data.lang, contentText)) {
+    const sp = spelling.checkSpelling([data.title, data.metaDescription, ...blocks].filter(Boolean), {
+      ignore: ignoreSet(config.spellIgnore),
+    });
+    if (!sp.unavailable) {
+      data.spellingChecked = true;
+      data.spellingErrors = sp.errors;
+      data.spellingWords = sp.words;
+    }
+  }
 
   // paragraphs
   const paras = [];
@@ -467,6 +541,10 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
     }
   });
   data.externalContentLinks = ext.filter(l => l.inContent).length;
+  // links to other pages of the site from the main content: many of them make a listing (hub) page
+  const intContent = links.filter(l => l.inContent && !ext.includes(l));
+  data.internalContentLinks = new Set(intContent.map(l => l.url.split('#')[0])).size;
+  data.internalImageLinks = new Set(intContent.filter(l => l.imageLink).map(l => l.url.split('#')[0])).size;
   data.authorityCitations = ext.filter(l =>
     /\.(gov|edu|ac\.[a-z]{2}|gov\.[a-z]{2})$|wikipedia\.org$|who\.int$|nih\.gov$|nature\.com$|sciencedirect\.com$|ncbi\.nlm\.nih\.gov$|arxiv\.org$|statista\.com$|pewresearch\.org$|reuters\.com$|bbc\.co\.uk$/i.test(
       (() => {
@@ -487,6 +565,36 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
     Object.assign(data, extractTrust($, { html, bodyText, contentText, links, entities, types, pageUrl, mainEl, findValues }));
   } catch (e) {
     data.trustError = e.message;
+  }
+
+  // ---------- content understanding & YMYL ----------
+  try {
+    Object.assign(
+      data,
+      understandContent({
+        url: pageUrl,
+        title: data.title,
+        h1: data.h1,
+        contentText,
+        bodyText,
+        html,
+        types,
+        words: data.contentWordCount,
+        ogType: data.og && data.og.type,
+        linkCount: links.length,
+        linkWordShare: data.contentWordCount ? Math.min(1, wordsOf(mainEl.find('a').text()).length / data.contentWordCount) : 0,
+      }),
+      ymylSignals($, { contentText, bodyText, entities, findValues, author: data.author, pageUrl }),
+    );
+    data.ymyl = data.ymylLevel === 'medium' || data.ymylLevel === 'high';
+    const rate = ymylRate({ ...data, url: pageUrl });
+    if (rate) {
+      data.ymylScore = rate.score;
+      data.ymylLabel = rate.label;
+      data.ymylFailed = rate.failed;
+    }
+  } catch (e) {
+    data.ymylError = e.message;
   }
 
   // ---------- target keywords ----------
@@ -520,11 +628,24 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
     }
     data.custom['search:' + cs.name] = cs.mode === 'not' ? (count === 0 ? 'Not found' : 'Found') : count;
   }
+  let xdoc = null; // the page as an XML document, built once and only when an XPath rule exists
   for (const ce of config.customExtraction || []) {
     if (!ce.name || !ce.selector) continue;
     let vals = [];
     try {
-      if (ce.type === 'regex') {
+      if (ce.type === 'xpath') {
+        if (!xdoc) xdoc = xmlDocument($);
+        const res = xpath.select(ce.selector, xdoc);
+        const list = Array.isArray(res) ? res : [res];
+        for (const n of list.slice(0, 20)) {
+          if (n == null) continue;
+          if (typeof n !== 'object') vals.push(String(n));
+          else if (n.nodeType === 2) vals.push(n.value);
+          else if (ce.attr && n.getAttribute) vals.push(n.getAttribute(ce.attr) || '');
+          else if (ce.output === 'html' && n.nodeType === 1) vals.push(new XMLSerializer().serializeToString(n));
+          else vals.push(collapseWs(n.textContent || n.data || ''));
+        }
+      } else if (ce.type === 'regex') {
         const re = new RegExp(ce.selector, 'gi');
         let m;
         while ((m = re.exec(html)) && vals.length < 20) {
@@ -545,4 +666,101 @@ function analyzeHtml(html, pageUrl, ctx = {}) {
   return { data, links, images, resources };
 }
 
-module.exports = { analyzeHtml, parseDirectives };
+/** The readable text of a content area as separate blocks (headings, paragraphs, list items, cells). */
+function textBlocks($, root, extra = []) {
+  const out = extra.filter(Boolean);
+  root.find('h1,h2,h3,h4,h5,h6,p,li,td,th,blockquote,figcaption,dt,dd,summary,caption').each((i, el) => {
+    const $e = $(el);
+    if ($e.find('p,li,h2,h3,h4,td').length) return; // the inner blocks are read on their own
+    const t = collapseWs($e.text());
+    if (t) out.push(t);
+  });
+  if (out.length <= extra.filter(Boolean).length) out.push(collapseWs(root.text()));
+  return out;
+}
+
+let ignoreKey = null,
+  ignoreVal = null;
+function ignoreSet(list) {
+  const key = Array.isArray(list) ? list.join('\n') : String(list || '');
+  if (key !== ignoreKey) {
+    ignoreKey = key;
+    ignoreVal = new Set(
+      key
+        .split(/[\n,]+/)
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+  }
+  return ignoreVal;
+}
+
+/** Where a link sits on the page, for link reports. */
+function linkPosition($, $el, contentRoot) {
+  if (contentRoot.length && $.contains(contentRoot[0], $el[0])) return 'Content';
+  if ($el.closest('nav, [role="navigation"]').length) return 'Navigation';
+  if ($el.closest('header, [role="banner"]').length) return 'Header';
+  if ($el.closest('footer, [role="contentinfo"]').length) return 'Footer';
+  if ($el.closest('aside, [role="complementary"]').length) return 'Sidebar';
+  return contentRoot.length ? 'Other' : 'Content';
+}
+
+/** Product facts for price / SKU columns: JSON-LD first, then Microdata / RDFa, then Open Graph product tags. */
+function productInfo($, entities) {
+  const first = v => (Array.isArray(v) ? v[0] : v);
+  const str = v => (v == null ? '' : typeof v === 'object' ? String(v.name || v['@id'] || v.value || '') : String(v)).trim();
+  const prod = entities.find(e => [].concat(e['@type'] || []).some(t => /^(Product|ProductGroup|IndividualProduct|Car|Book)$/.test(t)));
+  const out = {};
+  if (prod) {
+    let offer = first(prod.offers) || {};
+    if (offer['@type'] === 'AggregateOffer' && !offer.price) offer = { ...offer, price: offer.lowPrice };
+    const spec = first(offer.priceSpecification) || {};
+    out.productName = str(prod.name);
+    out.productPrice = str(offer.price ?? spec.price);
+    out.productCurrency = str(offer.priceCurrency || spec.priceCurrency);
+    out.productSku = str(prod.sku || offer.sku);
+    out.productGtin = str(prod.gtin13 || prod.gtin || prod.gtin12 || prod.gtin14 || prod.gtin8 || prod.mpn);
+    out.productBrand = str(first(prod.brand));
+    out.productAvailability = str(offer.availability).replace(/^https?:\/\/schema\.org\//, '');
+    out.productRating = str(prod.aggregateRating && prod.aggregateRating.ratingValue);
+    out.productReviews = str(prod.aggregateRating && (prod.aggregateRating.reviewCount || prod.aggregateRating.ratingCount));
+  }
+  const prop = n => {
+    const el = $(`[itemprop="${n}"], [property="${n}"], [property="schema:${n}"]`).first();
+    return el.length ? collapseWs(el.attr('content') || el.attr('value') || el.text()).slice(0, 120) : '';
+  };
+  const meta = n => ($(`meta[property="${n}"]`).attr('content') || '').trim();
+  out.productPrice = out.productPrice || prop('price') || meta('product:price:amount') || meta('og:price:amount');
+  out.productCurrency = out.productCurrency || prop('priceCurrency') || meta('product:price:currency') || meta('og:price:currency');
+  out.productSku = out.productSku || prop('sku') || meta('product:retailer_item_id');
+  out.productAvailability =
+    out.productAvailability || prop('availability').replace(/^https?:\/\/schema\.org\//, '') || meta('product:availability');
+  out.productBrand = out.productBrand || meta('product:brand');
+  for (const k of Object.keys(out)) if (!out[k]) delete out[k];
+  return out;
+}
+
+/** The parsed page as an XML DOM for XPath: cheerio writes well-formed XML, xmldom reads it. */
+function xmlDocument($) {
+  const c = cheerio.load($.html());
+  c('[xmlns]').removeAttr('xmlns');
+  return new DOMParser({ onError: () => {} }).parseFromString(c.xml(), 'text/xml');
+}
+
+/** Language and readable text blocks of a page's main content (for grammar checks). */
+function contentBlocks(html) {
+  const $ = cheerio.load(html, { decodeEntities: true });
+  const lang = ($('html').attr('lang') || '').trim();
+  const title = collapseWs($('title').first().text());
+  const desc = collapseWs($('meta[name="description" i]').attr('content') || '');
+  const body = $('body').clone();
+  body.find('script,style,noscript,template,svg,iframe,object,canvas').remove();
+  let main = body.find('main, article, [role="main"]').first();
+  if (!main.length) {
+    main = body;
+    main.find('nav,header,footer,aside,form,[role="navigation"],[role="banner"],[role="contentinfo"]').remove();
+  }
+  return { lang, blocks: textBlocks($, main, [title, desc]) };
+}
+
+module.exports = { analyzeHtml, parseDirectives, textBlocks, contentBlocks };

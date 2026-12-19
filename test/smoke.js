@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const fixture = require('./fixture-server');
 
-const AI_FLAGS = /^--(ai|trust|review)/;
+const AI_FLAGS = /^--(compFile|ai|trust|review)/;
 
 (async () => {
   const server = await fixture.start(4791);
@@ -26,7 +26,11 @@ const AI_FLAGS = /^--(ai|trust|review)/;
   const args = ['.', `--smoke=http://localhost:${fixture.port()}/`, `--shot=${path.join(outDir, 'app')}`, ...extra];
   const app = spawn(electron, args, { cwd: path.join(__dirname, '..'), stdio: 'inherit', env });
 
-  const timeoutMs = extra.some(a => AI_FLAGS.test(a)) ? 2400000 : 90000;
+  const timeoutMs = extra.some(a => AI_FLAGS.test(a))
+    ? 2400000
+    : extra.some(a => /^--(render|lighthouse|grammar)/.test(a))
+      ? 600000
+      : 90000;
   const timer = setTimeout(() => {
     console.error('Smoke test timed out');
     app.kill();

@@ -5,8 +5,9 @@ const path = require('path');
 const zlib = require('zlib');
 const { app, ipcMain, dialog, shell } = require('electron');
 const { generateLlmsTxt } = require('../../core/ai');
-const { recordsToCsv, issuesToCsv, linksToCsv, buildSitemapXml } = require('../../core/export');
-const { ctx } = require('../state');
+const { recordsToCsv, issuesToCsv, linksToCsv, crawlToXlsx, crawlSheets, buildSitemapXml } = require('../../core/export');
+const google = require('../google');
+const { ctx, send } = require('../state');
 const session = require('../crawl-session');
 const recovery = require('../recovery');
 const { buildReport, renderPdf } = require('../reports');
@@ -51,6 +52,36 @@ function register() {
     const c = ctx.crawler;
     if (!c) return null;
     return saveText(`${hostSlug()}-issues-${stamp()}.csv`, issuesToCsv(session.ensureResult().issues, c.records), CSV);
+  });
+  ipcMain.handle('export:xlsx', async () => {
+    const c = ctx.crawler;
+    if (!c) return null;
+    const r = await dialog.showSaveDialog(ctx.win, {
+      defaultPath: inDocuments(`${hostSlug()}-crawl-${stamp()}.xlsx`),
+      filters: [{ name: 'Excel', extensions: ['xlsx'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, crawlToXlsx(c.records, session.ensureResult().issues, c.links));
+    return r.filePath;
+  });
+  ipcMain.handle('export:sheets', async (e, opts = {}) => {
+    const c = ctx.crawler;
+    if (!c) return { ok: false, error: 'Crawl a website first.' };
+    try {
+      const sheets = crawlSheets(c.records, session.ensureResult().issues, opts.links ? c.links : null, 100000);
+      const cells = sheets.reduce((n, s) => n + s.rows.length * ((s.rows[0] || []).length || 1), 0);
+      if (cells > 9500000)
+        return {
+          ok: false,
+          error: `This crawl is too large for Google Sheets (${Math.round(cells / 1e6)} million cells; the limit is 10 million). Use the Excel export instead.`,
+        };
+      const title = `${c.site.host || 'crawl'} crawl ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
+      const r = await google.createSpreadsheet(title, sheets, (done, total) => send('sheets:progress', { done, total }));
+      shell.openExternal(r.url);
+      return { ok: true, url: r.url, title };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
   });
   ipcMain.handle('export:links', () => {
     const c = ctx.crawler;

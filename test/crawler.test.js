@@ -211,3 +211,28 @@ test('a saved crawl opens as finished unless it is being recovered', async () =>
   assert.equal(recovered.state, 'stopped');
   assert.equal(doneEvents, 1);
 });
+
+test('signed-in crawl: sends the session cookie to the site only and skips log-out links', async () => {
+  const fixture = require('./fixture-server');
+  const base = `http://localhost:${fixture.port()}`;
+  const { Crawler } = require('../src/core/crawler');
+  // without a session the account area redirects to the login page
+  const anon = new Crawler({ startUrl: base + '/account/', maxUrls: 20, checkExternal: false, crawlSitemaps: false });
+  await anon.start();
+  assert.equal(anon.records[0].status, 302);
+  const c = new Crawler(
+    { startUrl: base + '/account/', maxUrls: 20, checkExternal: false, crawlSitemaps: false },
+    { cookiesFor: u => (new URL(u).hostname === 'localhost' ? 'sid=ok' : null) },
+  );
+  await c.start();
+  const urls = c.records.map(r => r.url.replace(base, ''));
+  assert.equal(c.records[0].status, 200);
+  assert.ok(urls.includes('/account/orders'), 'pages behind the login are crawled');
+  assert.ok(!fixture.requests.includes('GET /account/logout'), 'the log-out link is not followed');
+  assert.equal(c.records.find(r => r.url.endsWith('/account/logout')).state, 'new');
+  assert.equal(c.extraHeaders(base + '/x').Cookie, 'sid=ok');
+  assert.equal(c.extraHeaders('https://other.example/x').Cookie, undefined);
+  // the cookie is not in the saved crawl
+  assert.ok(!JSON.stringify(c.serialize()).includes('sid=ok'));
+  assert.equal(c.records[0].headers['set-cookie'], 'sid=(hidden: signed-in crawl)');
+});

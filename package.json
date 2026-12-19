@@ -24,6 +24,10 @@
   "license": "MIT",
   "author": "Khaled Hasania (https://github.com/kaldmax)",
   "main": "src/main/main.js",
+  "bin": {
+    "crawlscope": "bin/crawlscope.js",
+    "crawlscope-mcp": "bin/crawlscope-mcp.js"
+  },
   "engines": {
     "node": ">=20.19"
   },
@@ -42,13 +46,24 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose stop",
     "db:psql": "docker compose exec db psql -U crawlscope -d crawlscope",
-    "db:reset": "docker compose down -v"
+    "db:reset": "docker compose down -v",
+    "cli": "node bin/crawlscope.js",
+    "configure": "node bin/configure-server.js",
+    "release": "node bin/release.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "axe-core": "^4.14.1",
     "cheerio": "^1.2.0",
+    "dictionary-en": "^4.0.0",
+    "dictionary-en-gb": "^3.0.0",
     "electron-updater": "^6.8.11",
+    "nodemailer": "^10.6.8",
+    "nspell": "^2.1.5",
     "pg": "^8.23.1",
-    "robots-parser": "^3.1.2"
+    "robots-parser": "^3.1.2",
+    "xpath": "^0.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -64,27 +79,34 @@
     "productName": "CrawlScope",
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "server.json"
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
       "target": [
         "dmg",
         "zip"
-      ]
+      ],
+      "icon": "build/icon.icns"
     },
     "win": {
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "linux": {
       "target": [
         "AppImage",
         "deb"
       ],
-      "category": "Development"
+      "category": "Development",
+      "icon": "build/icon.png"
+    },
+    "directories": {
+      "buildResources": "build"
     }
   }
 }

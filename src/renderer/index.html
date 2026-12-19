@@ -9,7 +9,8 @@
 <body data-state="idle">
 <div id="app">
   <header class="toolbar">
-    <div class="brand"><svg viewBox="0 0 32 32" width="22" height="22"><circle cx="14" cy="14" r="9" fill="none" stroke="currentColor" stroke-width="3"/><path d="M21 21l7 7" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/><circle cx="14" cy="14" r="3.2" fill="currentColor"/></svg><span>CrawlScope</span></div>
+    <div class="brand"><img src="../assets/icon.png" width="26" height="26" alt=""><span>CrawlScope</span></div>
+    <button id="projChip" class="proj-chip" hidden title="Project and account"></button>
     <select id="mode" title="Crawl mode"><option value="spider">Spider</option><option value="list">List</option><option value="sitemap">Sitemap</option></select>
     <div class="urlbox"><input id="url" spellcheck="false" autocomplete="off"><button id="btnList" class="btn ghost">Upload list</button></div>
     <button id="btnStart" class="btn primary">▶ Start</button>
@@ -17,7 +18,7 @@
     <button id="btnStop" class="btn">■ Stop</button>
     <button id="btnClear" class="btn ghost" title="Clear crawl">Clear</button>
     <div class="spacer"></div>
-    <button id="btnAI" class="btn ghost ai-btn" title="Connect Claude or ChatGPT with your subscription"><span class="pdot half"></span><span class="ai-lbl">✦ Connect AI</span></button>
+    <button id="btnAI" class="btn ghost ai-btn" title="Which AI is connected (connect one in Configuration → Integrations)"><span class="pdot half"></span><span class="ai-lbl">✦ Connect AI</span></button>
     <button id="btnConfig" class="btn ghost">⚙ Configuration</button>
     <div class="dd"><button id="btnReports" class="btn ghost">Reports ▾</button>
       <div id="reportsMenu" class="menu">
@@ -26,11 +27,19 @@
         <div data-act="report">SEO &amp; AI audit report (HTML)</div>
         <div data-act="ai-review">✦ AI page review</div>
         <div data-act="trust">✦ Trust & compliance audit</div>
+        <div data-act="ymyl">✦ Content & YMYL rating</div>
+        <div data-act="grammar">Spelling & grammar check…</div>
+        <div data-act="lighthouse">Bulk Lighthouse (PageSpeed)…</div>
+        <div data-act="logs">Import server logs…</div>
+        <div data-act="compare">Compare crawls / staging vs production…</div>
+        <div data-act="schedules">Scheduled crawls &amp; alerts…</div>
         <div data-act="progress">Progress history (PostgreSQL)</div>
         <div data-act="search">Search performance (GSC · GA4)</div>
         <div data-act="keywords">Keyword tracking</div>
         <div data-act="import">Import SEO data files…</div>
         <div data-act="export-issues">All issues (CSV)</div>
+        <div data-act="export-xlsx">Excel workbook (URLs, issues, links)</div>
+        <div data-act="export-sheets">Google Sheets (URLs, issues, links)</div>
         <div data-act="export-all">All crawl data (CSV)</div>
         <div data-act="export-links">All links (CSV)</div>
         <hr>
@@ -48,6 +57,7 @@
     <section id="center" class="center">
       <div id="filterbar" class="filterbar">
         <select id="filter"></select>
+        <select id="segment" title="Show only one segment of the site (Configuration › Segments)"></select>
         <input id="search" type="search" placeholder="Search URL or title…" spellcheck="false">
         <span id="rowcount" class="muted"></span>
         <div class="spacer"></div>
@@ -71,14 +81,24 @@
 <div id="modal" class="modal"></div>
 <div id="ctx" class="ctx"></div>
 <div id="toasts" class="toasts"></div>
+<script src="../core/segments.js"></script>
 <script src="grid.js"></script>
 <script src="tabs.js"></script>
 <script src="views.js"></script>
 <script src="ai.js"></script>
+<script src="ai-custom.js"></script>
+<script src="ai-visibility.js"></script>
 <script src="trust.js"></script>
+<script src="ymyl.js"></script>
+<script src="integrations.js"></script>
 <script src="search.js"></script>
 <script src="progress.js"></script>
+<script src="technical.js"></script>
+<script src="competitors.js"></script>
+<script src="project-dash.js"></script>
 <script src="app.js"></script>
 <script src="explore.js"></script>
+<script src="gate.js"></script>
+<script src="update.js"></script>
 </body>
 </html>

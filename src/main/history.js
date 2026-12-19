@@ -3,62 +3,42 @@
  * Crawl history in the user's PostgreSQL database: every finished crawl is saved with its
  * scores, issues and pages, so CrawlScope can show what got fixed, what is new and what is
  * still open, and how the scores move over time.
- * Connection settings (including the password) are encrypted with the OS keychain.
+ * The database is fixed by the build (server-config.js), never chosen by the user.
  */
-const fs = require('fs');
-const path = require('path');
-const { app, safeStorage } = require('electron');
+const zlib = require('zlib');
+const { promisify } = require('util');
 const { ident, migrate } = require('./history-schema');
+const { serverConfig } = require('./server-config');
 
 let pg = null;
-let pool = null;
 let poolReady = null; // the pool once its schema is up to date
-let settings = null; // { host, port, database, user, password, ssl, schema, autoSave }
-const file = () => path.join(app.getPath('userData'), 'postgres.bin');
+let settings = null; // { connectionString, host, port, database, user, ssl, schema, autoSave }
+// the open project: crawls are saved to it, and the Progress tab only shows its crawls
+let projectId = null;
+const setProject = id => (projectId = id || null);
 
-/** Development only: the Docker database from the project's .env (CRAWLSCOPE_DB_URL), used when nothing is saved in Configuration. */
-function devSettings() {
-  if (app.isPackaged) return null;
-  let url = process.env.CRAWLSCOPE_DB_URL;
-  if (!url) {
-    try {
-      const m = fs.readFileSync(path.join(__dirname, '../../.env'), 'utf8').match(/^\s*CRAWLSCOPE_DB_URL\s*=\s*(.+?)\s*$/m);
-      if (m) url = m[1].replace(/^['"]|['"]$/g, '');
-    } catch {}
-  }
-  if (!url) return null;
+/** The fixed server (see server-config.js): users cannot choose or change the database. */
+function loadSettings() {
+  if (settings) return settings;
+  const c = serverConfig();
+  if (!c.dbUrl) return null;
   try {
-    const u = new URL(url);
-    return {
-      connectionString: url,
+    const u = new URL(c.dbUrl);
+    settings = {
+      connectionString: c.dbUrl,
       host: u.hostname,
       port: Number(u.port) || 5432,
       database: u.pathname.slice(1),
       user: decodeURIComponent(u.username),
-      password: 'x',
-      ssl: 'disable',
-      schema: 'crawlscope',
+      ssl: c.dbSsl,
+      schema: c.dbSchema || 'crawlscope',
       autoSave: true,
-      fromEnv: true,
+      dev: !!c.dev,
     };
   } catch {
-    return null;
-  }
-}
-function loadSettings() {
-  if (settings) return settings;
-  try {
-    const buf = fs.readFileSync(file());
-    settings = JSON.parse(safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString());
-  } catch {
-    settings = devSettings();
+    settings = null;
   }
   return settings;
-}
-function saveSettings(s) {
-  settings = s;
-  const data = JSON.stringify(s);
-  fs.writeFileSync(file(), safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(data) : Buffer.from(data), { mode: 0o600 });
 }
 
 function makePool(s) {
@@ -78,16 +58,16 @@ function makePool(s) {
 }
 async function getPool() {
   const s = loadSettings();
-  if (!s || s.off) throw new Error('Connect a PostgreSQL database first (Configuration › Database).');
+  if (!s)
+    throw new Error(
+      'This copy of CrawlScope has no server configured. Ask whoever gave it to you for a build made with npm run configure.',
+    );
   if (!poolReady) {
     const p = makePool(s);
     p.on('error', () => {});
     // create or upgrade the tables before the pool is used (see history-schema.js)
     poolReady = migrate(p, s.schema || 'crawlscope').then(
-      () => {
-        pool = p;
-        return p;
-      },
+      () => p,
       e => {
         poolReady = null;
         p.end().catch(() => {});
@@ -98,70 +78,43 @@ async function getPool() {
   return { pool: await poolReady, S: ident(s.schema || 'crawlscope') };
 }
 
-async function test(s) {
-  if (s.password === '__keep__') s = { ...s, password: (loadSettings() || {}).password };
-  const p = makePool(s);
-  try {
-    const r = await p.query('SELECT version() v, current_database() db, current_user u');
-    await migrate(p, s.schema || 'crawlscope');
-    const n = await p.query(`SELECT count(*)::int n FROM ${ident(s.schema || 'crawlscope')}.crawls`);
-    return { version: r.rows[0].v.split(' ').slice(0, 2).join(' '), database: r.rows[0].db, user: r.rows[0].u, crawls: n.rows[0].n };
-  } finally {
-    p.end().catch(() => {});
-  }
-}
-async function connect(s) {
-  const prev = loadSettings() || {};
-  const next = { ...s, password: s.password === '__keep__' ? prev.password : s.password };
-  const info = await test(next);
-  closePool();
-  saveSettings(next);
-  return info;
-}
 function status() {
   const s = loadSettings();
-  if (s && s.off) return { connected: false };
   return s
     ? {
         connected: true,
-        fromEnv: !!s.fromEnv,
-        host: s.fromEnv ? `${s.host}:${s.port}` : s.connectionString ? '(connection string)' : `${s.host || 'localhost'}:${s.port || 5432}`,
-        database: s.database || '',
-        user: s.user || '',
-        schema: s.schema || 'crawlscope',
-        ssl: s.ssl || 'disable',
+        fixed: true,
+        dev: s.dev,
+        host: `${s.host}:${s.port}`,
+        database: s.database,
+        schema: s.schema,
         autoSave: s.autoSave !== false,
-        hasPassword: !!s.password,
       }
-    : { connected: false };
+    : { connected: false, fixed: true };
 }
-function closePool() {
-  if (pool) pool.end().catch(() => {});
-  pool = null;
-  poolReady = null;
-}
-function disconnect() {
-  closePool();
-  const wasEnv = settings && settings.fromEnv;
-  try {
-    fs.rmSync(file(), { force: true });
-  } catch {}
-  settings = wasEnv ? { off: true } : null;
-  return status();
-}
+/** Only for this run of the app (crawls of a project are always saved). */
 function setAutoSave(v) {
   const s = loadSettings();
-  if (s && s.fromEnv) s.autoSave = !!v;
-  else if (s) saveSettings({ ...s, autoSave: !!v });
+  if (s) s.autoSave = !!v;
   return status();
 }
 
 const siteOf = c => (c.site.host || '').replace(/^www\./, '').toLowerCase();
 const avg = a => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
 
-/** Saves a finished crawl. Returns the new crawl id. */
-async function saveCrawl(c, result, label) {
+const gzip = promisify(zlib.gzip);
+const gunzip = promisify(zlib.gunzip);
+// Crawls bigger than this (compressed) keep their summary and page metrics but not their full data.
+const MAX_DATA_BYTES = 500 * 1024 * 1024;
+const packCrawl = async c => {
+  const buf = await gzip(JSON.stringify(c.serialize()));
+  return buf.length <= MAX_DATA_BYTES ? buf : null;
+};
+
+/** Saves a finished crawl, with its full data so it can be opened again. Returns the new crawl id. */
+async function saveCrawl(c, result, label, forProject = projectId) {
   const { pool: p, S } = await getPool();
+  const packed = await packCrawl(c);
   const R = c.records;
   const pages = R.filter(r => r.internal && r.kind === 'html' && r.state === 'done');
   const ok = pages.filter(r => r.status === 200);
@@ -172,8 +125,8 @@ async function saveCrawl(c, result, label) {
     await client.query('BEGIN');
     const ins = await client.query(
       `INSERT INTO ${S}.crawls (site, start_url, started_at, finished_at, urls, html_pages, indexable, health, geo, aeo, aio, trust,
-      issue_types, issue_urls, high_issues, gsc_clicks, gsc_impressions, ga_sessions, ai_review_avg, label, config, summary)
-      VALUES ($1,$2,to_timestamp($3/1000.0),now(),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
+      issue_types, issue_urls, high_issues, gsc_clicks, gsc_impressions, ga_sessions, ai_review_avg, label, config, summary, project_id)
+      VALUES ($1,$2,to_timestamp($3/1000.0),now(),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id`,
       [
         siteOf(c),
         c.site.startUrl || '',
@@ -201,6 +154,7 @@ async function saveCrawl(c, result, label) {
           mode: c.config.mode,
         }),
         JSON.stringify({ summary: result.summary, gsc: sm.gscTotals || null, ga: sm.gaTotals || null }),
+        forProject,
       ],
     );
     const id = ins.rows[0].id;
@@ -249,6 +203,7 @@ async function saveCrawl(c, result, label) {
         ],
       );
     }
+    if (packed) await client.query(`INSERT INTO ${S}.crawl_data (crawl_id, data, bytes) VALUES ($1, $2, $3)`, [id, packed, packed.length]);
     await client.query('COMMIT');
     return { id, site: siteOf(c) };
   } catch (e) {
@@ -259,31 +214,111 @@ async function saveCrawl(c, result, label) {
   }
 }
 
+/** Replaces a saved crawl's full data, e.g. after AI reviews were added to it. */
+async function updateCrawlData(id, c) {
+  const { pool: p, S } = await getPool();
+  const packed = await packCrawl(c);
+  if (!packed) return false;
+  const r = await p.query(
+    `INSERT INTO ${S}.crawl_data (crawl_id, data, bytes) SELECT id, $2, $3 FROM ${S}.crawls WHERE id = $1 AND project_id IS NOT DISTINCT FROM $4
+     ON CONFLICT (crawl_id) DO UPDATE SET data = EXCLUDED.data, bytes = EXCLUDED.bytes, updated_at = now()`,
+    [id, packed, packed.length, projectId],
+  );
+  return r.rowCount > 0;
+}
+
+/** The full data of a saved crawl of the open project, as serialize() gave it. */
+async function loadCrawlData(id) {
+  const { pool: p, S } = await getPool();
+  const r = await p.query(
+    `SELECT d.data FROM ${S}.crawl_data d JOIN ${S}.crawls c ON c.id = d.crawl_id WHERE d.crawl_id = $1 AND c.project_id IS NOT DISTINCT FROM $2`,
+    [id, projectId],
+  );
+  if (!r.rows.length) throw new Error('This crawl was saved before CrawlScope kept the full data of each crawl, so it cannot be opened.');
+  return JSON.parse((await gunzip(r.rows[0].data)).toString('utf8'));
+}
+
+/**
+ * Run by run: for each crawl of a site, what changed since the crawl before it.
+ * fixed / added = issue types that went away / appeared; urlsFixed / urlsAdded = affected URLs that went down / up.
+ */
+async function steps(site) {
+  const { pool: p, S } = await getPool();
+  const rows = (
+    await p.query(
+      `SELECT c.id, i.issue_id, i.url_count, i.priority FROM ${S}.crawls c LEFT JOIN ${S}.crawl_issues i ON i.crawl_id = c.id
+       WHERE c.site = $1 AND c.project_id IS NOT DISTINCT FROM $2 ORDER BY c.finished_at, c.id`,
+      [site, projectId],
+    )
+  ).rows;
+  const seq = [];
+  for (const r of rows) {
+    if (!seq.length || seq[seq.length - 1].id !== r.id) seq.push({ id: r.id, issues: new Map() });
+    if (r.issue_id) seq[seq.length - 1].issues.set(r.issue_id, { n: r.url_count, priority: r.priority });
+  }
+  const out = {};
+  for (let i = 1; i < seq.length; i++) {
+    const A = seq[i - 1].issues;
+    const B = seq[i].issues;
+    const s = { prev: seq[i - 1].id, fixed: 0, fixedHigh: 0, added: 0, addedHigh: 0, urlsFixed: 0, urlsAdded: 0 };
+    for (const [k, a] of A) {
+      const b = B.get(k);
+      if (!b) {
+        s.fixed++;
+        if (a.priority === 'high') s.fixedHigh++;
+      }
+      const d = (b ? b.n : 0) - a.n;
+      if (d < 0) s.urlsFixed -= d;
+    }
+    for (const [k, b] of B) {
+      const a = A.get(k);
+      if (!a) {
+        s.added++;
+        if (b.priority === 'high') s.addedHigh++;
+      }
+      const d = b.n - (a ? a.n : 0);
+      if (d > 0) s.urlsAdded += d;
+    }
+    out[seq[i].id] = s;
+  }
+  return out;
+}
+
 async function sites() {
   const { pool: p, S } = await getPool();
   return (
-    await p.query(`SELECT site, count(*)::int crawls, max(finished_at) last FROM ${S}.crawls GROUP BY site ORDER BY max(finished_at) DESC`)
+    await p.query(
+      `SELECT site, count(*)::int crawls, max(finished_at) last FROM ${S}.crawls WHERE project_id IS NOT DISTINCT FROM $1 GROUP BY site ORDER BY max(finished_at) DESC`,
+      [projectId],
+    )
   ).rows;
 }
 async function crawls(site) {
   const { pool: p, S } = await getPool();
   return (
     await p.query(
-      `SELECT id, site, start_url, finished_at, urls, html_pages, indexable, health, geo, aeo, aio, trust, issue_types, issue_urls, high_issues, gsc_clicks, gsc_impressions, ga_sessions, ai_review_avg, label
-    FROM ${S}.crawls WHERE site = $1 ORDER BY finished_at ASC`,
-      [site],
+      `SELECT id, site, start_url, finished_at, urls, html_pages, indexable, health, geo, aeo, aio, trust, issue_types, issue_urls, high_issues, gsc_clicks, gsc_impressions, ga_sessions, ai_review_avg, label,
+      EXISTS (SELECT 1 FROM ${S}.crawl_data d WHERE d.crawl_id = crawls.id) AS has_data
+    FROM ${S}.crawls WHERE site = $1 AND project_id IS NOT DISTINCT FROM $2 ORDER BY finished_at ASC`,
+      [site, projectId],
     )
   ).rows;
 }
 async function removeCrawl(id) {
   const { pool: p, S } = await getPool();
-  await p.query(`DELETE FROM ${S}.crawls WHERE id = $1`, [id]);
+  await p.query(`DELETE FROM ${S}.crawls WHERE id = $1 AND project_id IS NOT DISTINCT FROM $2`, [id, projectId]);
   return true;
 }
 
 /** What changed between two crawls (a = older, b = newer), plus how long each open issue has been open. */
 async function compare(site, aId, bId) {
   const { pool: p, S } = await getPool();
+  // both crawls must belong to the open project
+  const own = await p.query(`SELECT count(*)::int n FROM ${S}.crawls WHERE id = ANY($1) AND project_id IS NOT DISTINCT FROM $2`, [
+    [aId, bId],
+    projectId,
+  ]);
+  if (own.rows[0].n !== (Number(aId) === Number(bId) ? 1 : 2)) throw new Error('Those crawls are not in this project.');
   const [ia, ib, pa, pb, all] = await Promise.all([
     p.query(`SELECT * FROM ${S}.crawl_issues WHERE crawl_id = $1`, [aId]),
     p.query(`SELECT * FROM ${S}.crawl_issues WHERE crawl_id = $1`, [bId]),
@@ -294,8 +329,8 @@ async function compare(site, aId, bId) {
       bId,
     ]),
     p.query(
-      `SELECT c.id, c.finished_at, i.issue_id FROM ${S}.crawls c LEFT JOIN ${S}.crawl_issues i ON i.crawl_id = c.id WHERE c.site = $1 AND c.id <= $2 ORDER BY c.finished_at`,
-      [site, bId],
+      `SELECT c.id, c.finished_at, i.issue_id FROM ${S}.crawls c LEFT JOIN ${S}.crawl_issues i ON i.crawl_id = c.id WHERE c.site = $1 AND c.id <= $2 AND c.project_id IS NOT DISTINCT FROM $3 ORDER BY c.finished_at`,
+      [site, bId, projectId],
     ),
   ]);
   const A = new Map(ia.rows.map(r => [r.issue_id, r]));
@@ -366,4 +401,17 @@ async function compare(site, aId, bId) {
   return { issues, pages };
 }
 
-module.exports = { status, test, connect, disconnect, setAutoSave, saveCrawl, sites, crawls, compare, removeCrawl };
+module.exports = {
+  status,
+  setAutoSave,
+  saveCrawl,
+  updateCrawlData,
+  loadCrawlData,
+  steps,
+  sites,
+  crawls,
+  compare,
+  removeCrawl,
+  getPool,
+  setProject,
+};

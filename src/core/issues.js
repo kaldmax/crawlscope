@@ -4,6 +4,7 @@
  */
 const { hamming } = require('./utils');
 const { analyzePageAI, analyzeSiteAI } = require('./ai');
+const T = require('./technical');
 
 const isPage = r => r.internal && r.kind === 'html' && r.status === 200;
 const isIdxPage = r => isPage(r) && r.indexable;
@@ -142,6 +143,16 @@ const ISSUES = [
     name: 'Pages linking to redirects',
     desc: 'Internal links pointing to URLs that redirect.',
     fix: 'Update links to the final URL.',
+    site: true,
+  },
+  {
+    id: 'links_to_nonindexable',
+    cat: 'Links',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Pages linking to non-indexable pages',
+    desc: 'Internal links point to pages that are noindex or canonicalised to another URL, which wastes crawl budget and link equity.',
+    fix: 'Link to the canonical, indexable version of each page instead (see Outlinks).',
     site: true,
   },
   {
@@ -501,6 +512,326 @@ const ISSUES = [
     check: r => isIdxPage(r) && r.readability != null && r.readability < 30,
   },
   {
+    id: 'spelling_errors',
+    cat: 'Content',
+    type: 'warning',
+    priority: 'low',
+    name: 'Possible spelling mistakes',
+    desc: 'Words in the main content that are not in the dictionary. Names, brands and words used across many pages of the site are left out. English pages are checked offline; other languages after a LanguageTool check.',
+    fix: 'Correct the misspelled words. Add real words, such as product names, to Configuration › Content checks › Words to ignore.',
+    check: r => isPage(r) && r.spellingErrors > 0,
+  },
+  {
+    id: 'grammar_errors',
+    cat: 'Content',
+    type: 'warning',
+    priority: 'low',
+    name: 'Grammar mistakes',
+    desc: 'Grammar mistakes found by LanguageTool (run it from Reports › Spelling & grammar check).',
+    fix: 'Review each mistake in the issue’s list and correct the text.',
+    check: r => isPage(r) && r.grammarErrors > 0,
+  },
+  /* ---- Server logs (Reports › Import server logs) ---- */
+  {
+    id: 'log_not_crawled_google',
+    cat: 'Server Logs',
+    type: 'issue',
+    priority: 'medium',
+    name: 'Indexable pages Googlebot never visited',
+    desc: 'Indexable pages found by the crawl that Googlebot did not request once in the imported logs. Google may not know them, or not think them worth crawling.',
+    fix: 'Link to them from strong pages, list them in the XML sitemap, and check they are not too deep or thin.',
+    site: true,
+  },
+  {
+    id: 'log_google_errors',
+    cat: 'Server Logs',
+    type: 'issue',
+    priority: 'high',
+    name: 'Googlebot gets errors on these pages',
+    desc: 'In the logs, Googlebot mostly received a 4xx or 5xx status for these URLs, even if the crawl saw them differently.',
+    fix: 'Fix the server errors, or redirect or remove links to the missing URLs. Check that your firewall or CDN does not block Googlebot.',
+    check: r => r.internal && r.logGoogleStatus >= 400,
+  },
+  {
+    id: 'log_google_wasted',
+    cat: 'Server Logs',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Googlebot spends crawls on non-indexable URLs',
+    desc: 'Redirects, errors and non-indexable pages (noindex, canonicalised) that Googlebot keeps requesting. These visits are crawl budget not spent on your real pages.',
+    fix: 'Update internal links and the sitemap to point at the final indexable URL, and remove links to non-indexable pages where you can.',
+    check: r => r.internal && r.logGoogle > 0 && (r.kind === 'html' || !r.kind) && !(r.status === 200 && r.indexable),
+  },
+  {
+    id: 'log_only_urls',
+    cat: 'Server Logs',
+    type: 'warning',
+    priority: 'medium',
+    name: 'URLs bots visit that the crawl did not find',
+    desc: 'Pages that answer 200 to search or AI bots in the logs but that the crawl never reached: orphan pages, old URLs or sections without internal links.',
+    fix: 'See the Logs tab › Not found by the crawl. Link to the pages that matter and redirect or remove the rest.',
+    site: true,
+  },
+  {
+    id: 'log_fake_bots',
+    cat: 'Server Logs',
+    type: 'warning',
+    priority: 'low',
+    name: 'Fake search or AI bots',
+    desc: 'Visitors that call themselves Googlebot, Bingbot, GPTBot or similar but do not come from that company’s IP addresses. Often scrapers.',
+    fix: 'See the Logs tab › Fake bots. Block or rate-limit these IPs in your firewall or CDN; do not whitelist bots by user agent alone.',
+    site: true,
+  },
+  {
+    id: 'log_crawl_waste',
+    cat: 'Server Logs',
+    type: 'issue',
+    priority: 'medium',
+    name: 'High crawl waste (20% or more)',
+    desc: 'At least a fifth of the page requests by bots go to redirects, errors, parameter URLs and non-indexable pages.',
+    fix: 'See the Logs tab › Crawl waste for the worst URLs. Fix internal links, block useless parameters in robots.txt and return 410 for gone pages.',
+    site: true,
+  },
+
+  /* ---- Lighthouse (Reports › Bulk Lighthouse) ---- */
+  {
+    id: 'lh_poor_performance',
+    cat: 'Performance',
+    type: 'issue',
+    priority: 'medium',
+    name: 'Poor Lighthouse performance (under 50)',
+    desc: 'Lighthouse scored the page below 50 for performance. Slow pages rank and convert worse.',
+    fix: 'Open the page’s PageSpeed tab for the biggest savings: images, render-blocking files, unused JavaScript and server response time.',
+    check: r => isPage(r) && r.lighthouse && r.lighthouse.performance != null && r.lighthouse.performance < 50,
+  },
+  {
+    id: 'cwv_failing',
+    cat: 'Performance',
+    type: 'issue',
+    priority: 'high',
+    name: 'Failing Core Web Vitals (real users)',
+    desc: 'Chrome users see a slow Largest Contentful Paint (over 2.5 s), slow Interaction to Next Paint (over 200 ms) or a layout shift above 0.1 on this page (Chrome UX Report, 75th percentile). Google uses these in ranking.',
+    fix: 'Improve the metric that fails: LCP (image and server speed), INP (less JavaScript on interactions) or CLS (reserve space for images, ads and embeds).',
+    check: r => {
+      const l = r.lighthouse;
+      return isPage(r) && !!l && (l.fieldLcp > 2500 || l.fieldInp > 200 || l.fieldCls > 0.1);
+    },
+  },
+
+  /* ---- AMP ---- */
+  {
+    id: 'amp_invalid',
+    cat: 'AMP',
+    type: 'issue',
+    priority: 'medium',
+    name: 'AMP pages missing required markup',
+    desc: 'AMP pages without the parts AMP requires (runtime script, boilerplate style, viewport, UTF-8, canonical), or with custom JavaScript or over 75 KB of CSS. Invalid AMP pages are not shown as AMP in search.',
+    fix: 'Add the missing parts listed in the issue, then check the page with the AMP validator.',
+    check: r => r.internal && r.kind === 'html' && r.status === 200 && r.isAmp && (r.ampProblems || []).length > 0,
+  },
+  {
+    id: 'amp_broken',
+    cat: 'AMP',
+    type: 'issue',
+    priority: 'high',
+    name: 'AMP link points to a broken or redirected page',
+    desc: 'The page’s rel="amphtml" link points to a URL that does not answer 200.',
+    fix: 'Point rel="amphtml" at the working AMP URL, or remove it.',
+    site: true,
+  },
+  {
+    id: 'amp_not_amp',
+    cat: 'AMP',
+    type: 'warning',
+    priority: 'medium',
+    name: 'AMP link points to a page that is not AMP',
+    desc: 'The URL in rel="amphtml" loads, but it is a regular page (no <html amp>).',
+    fix: 'Point rel="amphtml" at the AMP version of the page, or remove it.',
+    site: true,
+  },
+  {
+    id: 'amp_canonical_mismatch',
+    cat: 'AMP',
+    type: 'issue',
+    priority: 'medium',
+    name: 'AMP page and regular page do not point to each other',
+    desc: 'The AMP page’s canonical does not point back to the page that links to it with rel="amphtml". Search engines may not pair them.',
+    fix: 'Give the AMP page a canonical to the regular page, and the regular page a rel="amphtml" to the AMP page.',
+    site: true,
+  },
+
+  /* ---- Rendering (when JavaScript rendering is on) ---- */
+  {
+    id: 'render_failed',
+    cat: 'Rendering',
+    type: 'issue',
+    priority: 'high',
+    name: 'Page could not be rendered',
+    desc: 'Chromium could not load or run this page within the time limit. Search engines that render pages may have the same problem.',
+    fix: 'Open the page and check its loading. Raise the timeout in Configuration › Limits & Speed if the server is simply slow.',
+    check: r => isPage(r) && !!r.renderError,
+  },
+  {
+    id: 'render_empty',
+    cat: 'Rendering',
+    type: 'issue',
+    priority: 'high',
+    name: 'Blank or almost empty after rendering',
+    desc: 'The page shows almost no text even after its JavaScript has run. Search engines and AI assistants see an empty page.',
+    fix: 'Check the JavaScript errors for this page, and render the main content on the server.',
+    check: r => isPage(r) && r.rendered && (r.wordCount || 0) < 10,
+  },
+  {
+    id: 'render_js_errors',
+    cat: 'Rendering',
+    type: 'warning',
+    priority: 'medium',
+    name: 'JavaScript errors',
+    desc: 'The browser console showed errors while the page loaded. Errors can stop content, links or tracking from working.',
+    fix: 'Open the page with the browser’s developer tools and fix the errors listed in the issue.',
+    check: r => isPage(r) && r.renderConsoleErrors > 0,
+  },
+  {
+    id: 'render_failed_requests',
+    cat: 'Rendering',
+    type: 'warning',
+    priority: 'low',
+    name: 'Scripts, styles or data that failed to load',
+    desc: 'Files or API calls requested by the page returned an error or no response while it rendered.',
+    fix: 'Fix or remove the failing requests listed in the issue.',
+    check: r => isPage(r) && r.renderFailedRequests > 0,
+  },
+  {
+    id: 'render_robots_changed',
+    cat: 'Rendering',
+    type: 'issue',
+    priority: 'high',
+    name: 'JavaScript changes the meta robots tag',
+    desc: 'The meta robots tag in the HTML differs from the one after rendering, for example noindex added or removed by JavaScript. Google may use either.',
+    fix: 'Put the correct robots directive in the HTML the server sends, and do not change it with JavaScript.',
+    check: r => isPage(r) && (r.renderChanged || []).includes('Meta robots'),
+  },
+  {
+    id: 'render_canonical_changed',
+    cat: 'Rendering',
+    type: 'issue',
+    priority: 'high',
+    name: 'JavaScript changes the canonical URL',
+    desc: 'The canonical link in the HTML differs from the one after rendering. Conflicting signals can make search engines ignore both.',
+    fix: 'Send the correct canonical in the server HTML and stop scripts from changing it.',
+    check: r => isPage(r) && (r.renderChanged || []).includes('Canonical'),
+  },
+  {
+    id: 'render_meta_changed',
+    cat: 'Rendering',
+    type: 'warning',
+    priority: 'low',
+    name: 'JavaScript changes the title, description or H1',
+    desc: 'The title, meta description or H1 after rendering differs from the HTML the server sends. Crawlers that do not run JavaScript see the original.',
+    fix: 'Send the final title, description and H1 in the server HTML.',
+    check: r => isPage(r) && (r.renderChanged || []).some(x => x === 'Title' || x === 'Meta description' || x === 'H1'),
+  },
+  {
+    id: 'render_links_js_only',
+    cat: 'Rendering',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Links that only exist after JavaScript runs',
+    desc: 'Links added by JavaScript. AI crawlers and some search engines do not run JavaScript, so they never find these pages through these links.',
+    fix: 'Render navigation and content links in the HTML the server sends.',
+    check: r => isPage(r) && r.jsOnlyLinks >= 5,
+  },
+  {
+    id: 'mobile_overflow',
+    cat: 'Mobile',
+    type: 'issue',
+    priority: 'medium',
+    name: 'Content wider than the screen on mobile',
+    desc: 'On a phone-sized screen the page scrolls sideways. The issue lists the elements that stick out.',
+    fix: 'Give wide elements (images, tables, embeds, fixed widths) max-width: 100%, or let them scroll inside their own box.',
+    check: r => isPage(r) && r.mobileOverflowPx > 5,
+  },
+  {
+    id: 'mobile_small_text',
+    cat: 'Mobile',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Text too small to read on mobile',
+    desc: 'More than 40% of the text is smaller than 12px on a phone-sized screen.',
+    fix: 'Use a base font size of at least 16px and avoid shrinking body text below 12px.',
+    check: r => isPage(r) && r.mobileSmallTextPct > 40,
+  },
+  {
+    id: 'mobile_tap_targets',
+    cat: 'Mobile',
+    type: 'warning',
+    priority: 'low',
+    name: 'Tap targets smaller than 24×24 px',
+    desc: 'Links and buttons smaller than 24 by 24 CSS pixels on a phone-sized screen (WCAG 2.2 target size). Links inside sentences are not counted.',
+    fix: 'Make buttons, icons and menu links at least 24×24 px (44×44 is more comfortable), or add spacing around them.',
+    check: r => isPage(r) && r.mobileSmallTargets >= 5,
+  },
+  {
+    id: 'a11y_serious',
+    cat: 'Accessibility',
+    type: 'issue',
+    priority: 'medium',
+    name: 'Critical or serious accessibility problems',
+    desc: 'WCAG 2.2 problems found by axe-core that block or seriously hinder people using screen readers, keyboards or low vision settings.',
+    fix: 'Select the page and open its Rendering tab (bottom panel) for each rule, the elements affected and how to fix it.',
+    check: r => isPage(r) && (r.a11yCritical || 0) + (r.a11ySerious || 0) > 0,
+  },
+  {
+    id: 'a11y_minor',
+    cat: 'Accessibility',
+    type: 'warning',
+    priority: 'low',
+    name: 'Moderate or minor accessibility problems',
+    desc: 'Accessibility problems found by axe-core that make the page harder, but not impossible, to use.',
+    fix: 'Select the page and open its Rendering tab (bottom panel) for each rule and the elements affected.',
+    check: r => isPage(r) && (r.a11yModerate || 0) + (r.a11yMinor || 0) > 0,
+  },
+  {
+    id: 'unused_js',
+    cat: 'Performance',
+    type: 'opportunity',
+    priority: 'low',
+    name: 'Unused JavaScript (over 200 KB)',
+    desc: 'More than 200 KB of the JavaScript the page downloads is never run while it loads.',
+    fix: 'Split bundles by page, load rarely used scripts on demand, and remove unused libraries.',
+    check: r => isPage(r) && r.jsUnusedBytes > 200 * 1024,
+  },
+  {
+    id: 'unused_css',
+    cat: 'Performance',
+    type: 'opportunity',
+    priority: 'low',
+    name: 'Unused CSS (over 50 KB)',
+    desc: 'More than 50 KB of the CSS the page downloads is not used by it.',
+    fix: 'Remove unused rules, split CSS by page, and inline only the critical CSS.',
+    check: r => isPage(r) && r.cssUnusedBytes > 50 * 1024,
+  },
+  {
+    id: 'topic_competing',
+    cat: 'Content',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Pages competing for the same topic',
+    desc: 'Indexable pages whose titles, headings and content cover nearly the same topic, without being duplicates. Search engines may rank neither well, or swap between them.',
+    fix: 'Merge the pages and redirect one to the other, give each a clearly different angle and title, or link them so the main page is clear. Check Search Performance for queries both pages show for.',
+    site: true,
+  },
+  {
+    id: 'link_opportunity',
+    cat: 'Links',
+    type: 'opportunity',
+    priority: 'low',
+    name: 'Internal link opportunities',
+    desc: 'Weakly linked pages that have closely related pages on the site which do not link to them yet.',
+    fix: 'Add a contextual link from the suggested source pages, using the target page’s topic as link text. The list shows the source, the target and suggested link text.',
+    site: true,
+  },
+  {
     id: 'lorem',
     cat: 'Content',
     type: 'issue',
@@ -683,6 +1014,40 @@ const ISSUES = [
     desc: 'Hreflang set without x-default.',
     fix: 'Add an x-default alternate.',
     check: r => isPage(r) && r.hreflang && r.hreflang.length > 0 && !r.hreflang.some(h => h.lang.toLowerCase() === 'x-default'),
+  },
+  {
+    id: 'hreflang_nonindexable',
+    cat: 'Hreflang',
+    type: 'issue',
+    priority: 'high',
+    name: 'Hreflang points to non-canonical or noindex pages',
+    desc: 'Alternates must be the canonical, indexable URL of each language version; Google ignores hreflang to noindex or canonicalised pages.',
+    fix: 'Point each hreflang at the canonical URL of that language version.',
+    site: true,
+  },
+  {
+    id: 'hreflang_on_canonicalised',
+    cat: 'Hreflang',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Hreflang on a canonicalised page',
+    desc: 'The page has hreflang tags but canonicalises to another URL, sending conflicting signals.',
+    fix: 'Put hreflang only on canonical pages, or make the page self-canonical.',
+    check: r => isPage(r) && (r.hreflang || []).length > 0 && r.canonical && r.canonical !== r.url,
+  },
+  {
+    id: 'hreflang_lang_mismatch',
+    cat: 'Hreflang',
+    type: 'warning',
+    priority: 'low',
+    name: 'Hreflang language differs from the page language',
+    desc: 'The self-referencing hreflang names a different language than the page’s html lang attribute.',
+    fix: 'Make the html lang attribute and the self hreflang use the same language.',
+    check: r => {
+      if (!isPage(r) || !r.lang || !(r.hreflang || []).length) return false;
+      const self = r.hreflang.find(h => h.href === r.url && h.lang.toLowerCase() !== 'x-default');
+      return !!self && self.lang.split('-')[0].toLowerCase() !== r.lang.split('-')[0].toLowerCase();
+    },
   },
   {
     id: 'hreflang_self',
@@ -1218,6 +1583,90 @@ const ISSUES = [
     fix: 'Add rel="sponsored nofollow" to affiliate links.',
     check: r => isPage(r) && (r.affiliateNotSponsored || 0) > 0,
   },
+  /* ---- YMYL (Your Money or Your Life): pages where bad information can hurt readers' health, money or rights ---- */
+  ...[
+    [
+      'ymyl_low_rating',
+      'issue',
+      'high',
+      'YMYL page with a low quality rating (below 50)',
+      'A health, money, legal or safety page that fails many of the standards Google applies to YMYL content. Such pages are unlikely to rank and can harm readers.',
+      'Open the page in the YMYL tab and work through its recommendations, starting with the high-priority ones.',
+      r => r.ymylScore != null && r.ymylScore < 50 && (r.ymylLevel === 'medium' || r.ymylLevel === 'high'),
+    ],
+    [
+      'ymyl_no_author',
+      'issue',
+      'high',
+      'YMYL page without a named author',
+      'Readers and search engines need to know who is giving health, money or legal advice.',
+      'Add a byline with the author’s name, credentials and a link to an author page.',
+      r => (r.ymylFailed || []).includes('author') && r.ymylLevel !== 'low',
+    ],
+    [
+      'ymyl_no_expertise',
+      'warning',
+      'medium',
+      'YMYL author’s expertise not shown',
+      'The page does not show the author’s qualifications, bio or profile.',
+      'Show the author’s degree, licence or experience and link to a profile page (Person schema with jobTitle and sameAs).',
+      r => (r.ymylFailed || []).includes('credentials') && r.ymylLevel !== 'low',
+    ],
+    [
+      'ymyl_not_reviewed',
+      'warning',
+      'medium',
+      'Health / finance / legal page not reviewed by an expert',
+      'High-impact YMYL pages are expected to be reviewed by a qualified professional.',
+      'Have a qualified professional review the page and show “Reviewed by …” with a date (schema: reviewedBy, lastReviewed).',
+      r => (r.ymylFailed || []).includes('reviewed') && r.ymylLevel === 'high' && ['health', 'finance', 'legal'].includes(r.ymylCategory),
+    ],
+    [
+      'ymyl_weak_sources',
+      'issue',
+      'high',
+      'YMYL page without authoritative sources',
+      'Health, money and legal statements should be backed by official, academic or primary sources.',
+      'Link key statements to official, academic or primary sources next to the sentence they support.',
+      r => (r.ymylFailed || []).includes('sources') && r.ymylLevel !== 'low',
+    ],
+    [
+      'ymyl_outdated',
+      'warning',
+      'medium',
+      'YMYL page not updated recently or undated',
+      'Guidance, rates and laws change; an old or undated YMYL page may now be wrong.',
+      'Review the page against current guidance, update it and show a “Last updated” date.',
+      r => ((r.ymylFailed || []).includes('fresh') || (r.ymylFailed || []).includes('dated')) && r.ymylLevel !== 'low',
+    ],
+    [
+      'ymyl_risky_claims',
+      'issue',
+      'high',
+      'YMYL page with exaggerated or unsafe claims',
+      'Phrases like “miracle cure”, “no side effects” or “guaranteed returns” mislead readers and are a strong low-quality signal.',
+      'Rewrite absolute promises as accurate, qualified statements and mention risks.',
+      r => (r.ymylFailed || []).includes('safe_claims'),
+    ],
+    [
+      'ymyl_no_medical_help',
+      'warning',
+      'medium',
+      'Medical page does not say when to see a doctor',
+      'High-impact health pages should tell readers which warning signs need a doctor or emergency care.',
+      'Add a short “When to see a doctor” section.',
+      r => (r.ymylFailed || []).includes('safety_advice'),
+    ],
+  ].map(([id, type, priority, name, desc, fix, check]) => ({
+    id,
+    cat: 'YMYL',
+    type,
+    priority,
+    name,
+    desc,
+    fix,
+    check: r => isIdxPage(r) && check(r),
+  })),
   {
     id: 'trust_ymyl_no_disclaimer',
     cat: 'Trust & Legal',
@@ -1318,6 +1767,141 @@ const ISSUES = [
     fix: 'Add Organization schema with logo, url and sameAs links on the homepage.',
     site: true,
   },
+
+  // ---- Technical: soft 404s, crawl traps, parameters, pagination, infinite scroll, products ----
+  {
+    id: 'soft_404',
+    cat: 'Response Codes',
+    type: 'issue',
+    priority: 'high',
+    name: 'Soft 404 pages',
+    desc: 'Pages that answer 200 OK but are really "not found" pages: their title or heading says so, or they match the page the site shows for a URL that does not exist. Google treats them as errors and they waste crawling.',
+    fix: 'Return a real 404 (or 410) status for missing content. If the page moved, 301-redirect it to its new URL instead.',
+    check: r => isPage(r) && (r.wordCount || 0) < 400 && T.looksNotFound(r),
+  },
+  {
+    id: 'soft_404_site',
+    cat: 'Response Codes',
+    type: 'issue',
+    priority: 'high',
+    name: 'Missing pages return 200 OK',
+    desc: 'CrawlScope asked for a URL that cannot exist and the server answered 200 OK. Every broken link and mistyped URL on the site becomes a soft 404 that search engines may index.',
+    fix: 'Make the server (or the CMS / framework route that catches unknown URLs) return a 404 status with the error page.',
+    site: true,
+  },
+  {
+    id: 'soft_404_redirect',
+    cat: 'Response Codes',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Missing pages redirect to the home page',
+    desc: 'A URL that cannot exist is redirected instead of returning 404. Google treats mass redirects of missing pages to the home page as soft 404s.',
+    fix: 'Return 404 for unknown URLs; only redirect URLs that really moved, to their own new page.',
+    site: true,
+  },
+  {
+    id: 'crawl_trap',
+    cat: 'URL',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Possible crawl traps',
+    desc: 'URLs that look like part of an endless URL space: repeating folders, very deep paths, many parameters, or calendar pages. Crawlers can spend their whole budget in them.',
+    fix: 'Find the links that generate these URLs (relative links, calendars, filters) and fix them; block the pattern in robots.txt if it should never be crawled.',
+    site: true,
+  },
+  {
+    id: 'url_param_explosion',
+    cat: 'URL',
+    type: 'warning',
+    priority: 'medium',
+    name: 'One page with many parameter variations',
+    desc: 'The same path is reachable under 25 or more parameter combinations (filters, sorting, tracking, sessions). This is the usual cause of index bloat and crawl waste on faceted navigation.',
+    fix: 'See the parameter inventory in the Technical tab: canonicalise or block the parameters that should not create pages, and stop linking to them.',
+    site: true,
+  },
+  {
+    id: 'pag_noindex',
+    cat: 'Pagination',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Paginated pages set to noindex',
+    desc: 'Page 2, 3… of a list is noindex. Over time Google stops following links on noindex pages, so products or articles listed only on deeper pages can drop out.',
+    fix: 'Keep paginated pages indexable with a self-referencing canonical.',
+    check: r => isPage(r) && T.pageNumber(r.url) > 1 && r.noindex,
+  },
+  {
+    id: 'pag_canonical_first',
+    cat: 'Pagination',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Paginated pages canonicalised to page 1',
+    desc: 'Page 2, 3… point their canonical to the first page. Google may then ignore the deeper pages and the items only linked from them.',
+    fix: 'Give each paginated page a canonical to itself.',
+    check: r => {
+      if (!isPage(r) || !(T.pageNumber(r.url) > 1) || !r.canonical || r.canonical === r.url) return false;
+      return T.pageNumber(r.canonical) == null || T.pageNumber(r.canonical) === 1;
+    },
+  },
+  {
+    id: 'pag_next_broken',
+    cat: 'Pagination',
+    type: 'issue',
+    priority: 'medium',
+    name: 'rel="next" points to a broken page',
+    desc: 'The next page of a series does not return 200.',
+    fix: 'Point rel="next" (and the "next" link) to the real next page, or remove it on the last page.',
+    site: true,
+  },
+  {
+    id: 'pag_next_not_linked',
+    cat: 'Pagination',
+    type: 'warning',
+    priority: 'low',
+    name: 'Next page only in rel="next", not linked',
+    desc: 'Google no longer uses rel="next". If the next page is not also linked with a normal <a href> link, crawlers may never reach it.',
+    fix: 'Add plain links to the next pages (numbered pages or a "Next" link with an href).',
+    site: true,
+  },
+  {
+    id: 'infinite_scroll',
+    cat: 'Pagination',
+    type: 'warning',
+    priority: 'medium',
+    name: 'Infinite scroll or "Load more" without page links',
+    desc: 'The page loads more items through scrolling or a "Load more" button, with no crawlable paginated URLs. Search engines do not scroll or click, so the extra items stay hidden from them.',
+    fix: 'Give every batch its own URL (?page=2…) and link to it with <a href>; have the button or scroll load that URL and update the address bar.',
+    check: r => isPage(r) && r.loadMore && !r.paginationLinks && !r.relNext,
+  },
+  {
+    id: 'prod_out_of_stock',
+    cat: 'Ecommerce',
+    type: 'warning',
+    priority: 'low',
+    name: 'Out-of-stock products',
+    desc: 'Product pages whose structured data says out of stock or sold out. They can keep ranking, but convert poorly.',
+    fix: 'Keep the page live if the product returns: say when, offer alternatives and a back-in-stock alert. Keep availability in the structured data accurate.',
+    check: r => isPage(r) && /OutOfStock|SoldOut|out[\s_-]?of[\s_-]?stock|sold[\s_-]?out/i.test(String(r.productAvailability || '')),
+  },
+  {
+    id: 'prod_discontinued',
+    cat: 'Ecommerce',
+    type: 'issue',
+    priority: 'medium',
+    name: 'Discontinued products still indexable',
+    desc: 'Products marked as discontinued are still live, indexable pages.',
+    fix: 'Redirect each one (301) to its replacement or closest category, or return 410 if there is none. Keep it only if it still earns links or traffic.',
+    check: r => isPage(r) && r.indexable && /Discontinued/i.test(String(r.productAvailability || '')),
+  },
+  {
+    id: 'prod_no_availability',
+    cat: 'Ecommerce',
+    type: 'warning',
+    priority: 'low',
+    name: 'Product without availability',
+    desc: 'Product structured data has no availability, so Google cannot show stock status in results or Merchant listings.',
+    fix: 'Add offers.availability (e.g. https://schema.org/InStock) to the Product markup.',
+    check: r => isPage(r) && (r.schemaTypes || []).includes('Product') && !r.productAvailability,
+  },
 ];
 
 const ISSUE_BY_ID = Object.fromEntries(ISSUES.map(i => [i.id, i]));
@@ -1397,12 +1981,26 @@ function finalize(crawler) {
     });
   }
 
+  try {
+    require('./segments-node').assignSegments(records, { ...config, startUrl: site.startUrl || config.startUrl });
+  } catch {}
+  const vocab = require('./spelling').siteVocabulary(records);
+  if (vocab.length) site.spellingVocabulary = vocab;
+
   // ---- Search Console / Analytics / uploaded data ----
   try {
     site.searchSummary = require('./searchdata').apply(records, site);
   } catch (e) {
     site.searchSummary = { error: e.message };
   }
+
+  // ---- server logs: what bots really crawl ----
+  try {
+    site.logSummary = require('./logs').applyLogs(records, site);
+  } catch (e) {
+    site.logSummary = { error: e.message };
+  }
+  const ls = site.logSummary && !site.logSummary.error ? site.logSummary : null;
 
   // ---- recompute AI with inlink data ----
   for (const r of done)
@@ -1489,6 +2087,37 @@ function finalize(crawler) {
       }
   }
 
+  if (ls && ls.googleHits > 0) for (const r of done) if (isPage(r) && r.indexable && !r.logGoogle) add('log_not_crawled_google', r.id);
+
+  // ---- topics: clusters, competing pages, link opportunities ----
+  try {
+    const key = done.length + ':' + links.length;
+    if (crawler.__topicsKey !== key || !site.topics) {
+      site.topics = require('./topics').analyzeTopics(records, links);
+      crawler.__topicsKey = key;
+    }
+    for (const r of records) {
+      if (r.competing && r.competing.length) add('topic_competing', r.id);
+      if (r.linkOpps && r.linkOpps.length) add('link_opportunity', r.id);
+    }
+  } catch (e) {
+    site.topics = { error: e.message, clusters: [], pairs: [], opportunities: [] };
+  }
+
+  // ---- AMP pairs ----
+  for (const r of done) {
+    if (!isPage(r) || !r.amphtml || r.amphtml === r.url || r.isAmp) continue;
+    const t = crawler.byUrl.get(r.amphtml);
+    if (!t || t.state !== 'done') continue;
+    r.ampStatus = t.status;
+    if (t.status !== 200) add('amp_broken', r.id);
+    else if (t.kind === 'html' && !t.isAmp) add('amp_not_amp', r.id);
+    else if (t.isAmp && t.canonical && t.canonical !== r.url) {
+      add('amp_canonical_mismatch', r.id);
+      r.ampCanonical = t.canonical;
+    }
+  }
+
   // ---- redirect chains / loops ----
   for (const r of done) {
     if (!(r.internal && r.status >= 300 && r.status < 400 && r.redirectUrl)) continue;
@@ -1525,6 +2154,14 @@ function finalize(crawler) {
     )
       add('broken_links', from.id);
     if (l.type === 'hyperlink' && to.internal && to.status >= 300 && to.status < 400) add('links_to_redirects', from.id);
+    if (
+      l.type === 'hyperlink' &&
+      to.internal &&
+      to.status === 200 &&
+      to.kind === 'html' &&
+      (to.noindex || (to.canonical && to.canonical !== to.url))
+    )
+      add('links_to_nonindexable', from.id);
     if (l.type === 'hyperlink' && to.internal && l.nofollow && !from.nofollow) add('nofollow_internal', from.id);
     if (l.type === 'hyperlink' && l.nonDescriptive) add('nondescriptive_anchor', from.id);
     if (l.type === 'hyperlink' && l.targetBlankUnsafe && !to.internal) add('unsafe_blank', from.id);
@@ -1534,6 +2171,45 @@ function finalize(crawler) {
       add('orphan', r.id);
       r.orphan = true;
     }
+  }
+
+  // ---- technical: soft 404s, crawl traps, parameter explosions, pagination ----
+  const technicalFlags = [];
+  const probe = site.notFoundProbe;
+  if (probe && probe.status === 200) {
+    technicalFlags.push('soft_404_site');
+    // pages that look like the site's "not found" page
+    // (short pages have no simhash, so an identical content hash counts too)
+    if (probe.simhash || probe.contentHash)
+      for (const r of done) {
+        if (!isPage(r)) continue;
+        const same = probe.contentHash && r.contentHash === probe.contentHash;
+        const near = probe.simhash && r.simhash && hamming(r.simhash, probe.simhash) <= 3;
+        if (same || near) add('soft_404', r.id);
+      }
+  } else if (probe && probe.status >= 300 && probe.status < 400) {
+    try {
+      const to = new URL(probe.location, probe.url);
+      if (to.pathname === '/' || to.pathname === '') technicalFlags.push('soft_404_redirect');
+    } catch {}
+  }
+  for (const r of done) {
+    if (!r.internal) continue;
+    const why = T.trapReason(r.url);
+    if (why) {
+      r.trapReason = why;
+      add('crawl_trap', r.id);
+    }
+  }
+  const explosions = T.paramExplosions(done);
+  for (const x of explosions) for (const id of x.ids) add('url_param_explosion', id);
+  const hyperlinked = new Set();
+  for (const l of links) if (l.type === 'hyperlink') hyperlinked.add(l.from + '>' + l.to);
+  for (const r of done) {
+    if (!isPage(r) || !r.relNext) continue;
+    const t = crawler.byUrl.get(r.relNext);
+    if (t && t.state === 'done' && t.status !== 200) add('pag_next_broken', r.id);
+    if (t && !hyperlinked.has(r.id + '>' + t.id)) add('pag_next_not_linked', r.id);
   }
 
   // ---- canonicals ----
@@ -1557,6 +2233,7 @@ function finalize(crawler) {
         add('hreflang_non200', r.id);
         continue;
       }
+      if (t.kind === 'html' && (t.noindex || (t.canonical && t.canonical !== t.url))) add('hreflang_nonindexable', r.id);
       if (t.kind === 'html' && !(t.hreflang || []).some(x => x.href === r.url)) add('hreflang_return', r.id);
     }
   }
@@ -1569,6 +2246,10 @@ function finalize(crawler) {
   if (!siteAI.orgSchema && siteAI.pagesAnalysed) siteFlags.push('ai_no_org_schema');
   if (site.searchSummary && (site.searchSummary.missing || []).length) siteFlags.push('data_traffic_not_crawled');
   if (site.searchSummary && site.searchSummary.notCrawledCount) siteFlags.push('data_sitemap_not_crawled');
+  if (ls && ls.logOnlyCount) siteFlags.push('log_only_urls');
+  if (ls && ls.fakeHits) siteFlags.push('log_fake_bots');
+  if (ls && ls.wastePct >= 20) siteFlags.push('log_crawl_waste');
+  siteFlags.push(...technicalFlags);
   const tp = done.filter(r => r.internal && r.kind === 'html' && r.status === 200);
   if (tp.length) {
     if (!tp.some(r => r.privacyLink)) siteFlags.push('trust_no_privacy');
@@ -1631,7 +2312,14 @@ function finalize(crawler) {
   }
   const health = pagesList.length ? Math.round(100 * (1 - penalty / pagesList.length)) : 0;
 
-  return { issues, siteAI, health, summary: summarize(records, site) };
+  const technical = {
+    probe: probe ? { url: probe.url, status: probe.status, location: probe.location || '', title: probe.title || '' } : null,
+    params: T.paramInventory(done),
+    explosions: explosions.map(x => ({ path: x.path, count: x.count })),
+    traps: done.filter(r => r.trapReason).length,
+    products: T.productReport(done),
+  };
+  return { issues, siteAI, health, technical, summary: summarize(records, site) };
 }
 
 function summarize(records, site) {
@@ -1673,4 +2361,294 @@ function summarize(records, site) {
   };
 }
 
-module.exports = { finalize, ISSUES, ISSUE_BY_ID, summarize, recordIssues };
+/* ---- link-level detail for link issues: which link, on which page ---- */
+const bad = t => t.state === 'done' && !t.blockedByRobots && (t.status >= 400 || t.status === 0);
+// issues about the page that holds the links: list its offending outlinks
+const SOURCE_LINK_ISSUES = {
+  broken_links: (l, f, t) => (l.type === 'hyperlink' || l.type === 'image') && bad(t),
+  links_to_redirects: (l, f, t) => l.type === 'hyperlink' && t.internal && t.status >= 300 && t.status < 400,
+  links_to_nonindexable: (l, f, t) =>
+    l.type === 'hyperlink' && t.internal && t.status === 200 && t.kind === 'html' && (t.noindex || (t.canonical && t.canonical !== t.url)),
+  nofollow_internal: (l, f, t) => l.type === 'hyperlink' && t.internal && l.nofollow && !f.nofollow,
+  nondescriptive_anchor: l => l.type === 'hyperlink' && l.nonDescriptive,
+  unsafe_blank: (l, f, t) => l.type === 'hyperlink' && l.targetBlankUnsafe && !t.internal,
+};
+// issues about the linked URL itself: list every page that links to it
+const TARGET_LINK_ISSUES = new Set([
+  'ext_broken',
+  'img_broken',
+  'resp_4xx',
+  'resp_5xx',
+  'resp_noresp',
+  'resp_3xx',
+  'resp_302',
+  'redirect_chain',
+  'redirect_loop',
+  'canonicalised',
+  'noindex',
+]);
+
+function statusLabel(t) {
+  if (t.blockedByRobots) return 'Blocked by robots.txt';
+  if (t.status === 0) return t.error ? 'No response: ' + String(t.error).slice(0, 60) : 'No response';
+  return String(t.status) + (t.statusText ? ' ' + t.statusText : '');
+}
+
+/** Rows behind the topic issues: competing page pairs, or suggested links (source → target). */
+function topicRows(issueId, records, urlIds, max) {
+  const rows = [];
+  const short = r => ((r.h1 || [])[0] || r.title || '').replace(/\s*[|–—-]\s*[^|–—-]+$/, '').slice(0, 90);
+  for (const id of urlIds || []) {
+    const r = records[id];
+    if (!r) continue;
+    if (issueId === 'topic_competing') {
+      for (const c of r.competing || []) {
+        const o = records[c.id];
+        if (!o || o.id < r.id) continue; // each pair once
+        rows.push({
+          id: r.id,
+          fromUrl: r.url,
+          toUrl: o.url,
+          sim: c.sim,
+          fromTitle: r.title || '',
+          toTitle: o.title || '',
+          topic: r.topicCluster || '',
+          fromClicks: r.gscClicks,
+          toClicks: o.gscClicks,
+        });
+      }
+    } else {
+      for (const s of r.linkOpps || []) {
+        const src = records[s.id];
+        if (!src) continue;
+        rows.push({
+          id: src.id,
+          fromUrl: src.url,
+          toUrl: r.url,
+          sim: s.sim,
+          anchor: short(r),
+          fromLinkScore: src.linkScore,
+          toInlinks: r.inlinks,
+          topic: r.topicCluster || '',
+        });
+      }
+    }
+    if (rows.length >= max) break;
+  }
+  rows.sort((a, b) => b.sim - a.sim);
+  return { mode: issueId === 'topic_competing' ? 'competing' : 'opportunity', rows };
+}
+
+/** Rows of the words / mistakes behind the spelling and grammar issues. */
+function contentIssueRows(issueId, records, urlIds, max = 20000) {
+  const rows = [];
+  for (const id of urlIds || []) {
+    const r = records[id];
+    if (!r) continue;
+    if (issueId === 'spelling_errors')
+      for (const w of r.spellingWords || [])
+        rows.push({
+          id: r.id,
+          fromUrl: r.url,
+          word: w.word,
+          count: w.count,
+          context: w.context,
+          suggestions: w.suggestions || (w.near ? [w.near] : []),
+          source: r.spellingSource || 'Dictionary',
+        });
+    else
+      for (const m of r.grammarMatches || [])
+        if (m.kind === 'grammar')
+          rows.push({
+            id: r.id,
+            fromUrl: r.url,
+            word: m.word,
+            message: m.message,
+            replacements: (m.replacements || []).join(' · '),
+            context: m.context,
+            rule: m.rule,
+          });
+    if (rows.length >= max) break;
+  }
+  return { mode: issueId === 'spelling_errors' ? 'spelling' : 'grammar', rows };
+}
+
+/** Rows of { from, fromUrl, toUrl, status, anchor, where, type, follow } for a link issue, or null if the issue is not about links. */
+const KB = n => Math.round((n || 0) / 1024);
+const PAGE = { k: 'fromUrl', t: 'Page', w: 300, f: 'url' };
+// detail lists for rendering, mobile, accessibility and coverage issues: [label, columns, rows of one page]
+const RENDER_DETAILS = {
+  render_js_errors: [
+    ['Error', 'Errors'],
+    [{ k: 'message', t: 'Error', w: 460 }, { k: 'source', t: 'Script', w: 280, f: 'url' }, { k: 'line', t: 'Line', w: 60, f: 'num' }, PAGE],
+    r => (r.renderErrorSample || []).map(e => ({ message: e.message, source: e.source, line: e.line })),
+  ],
+  render_failed_requests: [
+    ['Request', 'Requests'],
+    [
+      { k: 'toUrl', t: 'Failed URL', w: 360, f: 'url' },
+      { k: 'status', t: 'Status', w: 70, f: 'status' },
+      { k: 'error', t: 'Error', w: 180 },
+      { k: 'type', t: 'Type', w: 110 },
+      PAGE,
+    ],
+    r => (r.renderFailedSample || []).map(e => ({ toUrl: e.url, status: e.status, error: e.error || '', type: e.type })),
+  ],
+  amp_invalid: [
+    ['Problem', 'Problems'],
+    [
+      { k: 'problem', t: 'Missing or not allowed', w: 420 },
+      { k: 'fromUrl', t: 'AMP page', w: 320, f: 'url' },
+    ],
+    r => (r.ampProblems || []).map(problem => ({ problem })),
+  ],
+  amp_broken: 'amp',
+  amp_not_amp: 'amp',
+  amp_canonical_mismatch: 'amp',
+  render_robots_changed: 'diff',
+  render_canonical_changed: 'diff',
+  render_meta_changed: 'diff',
+  render_links_js_only: [
+    ['Link', 'Links'],
+    [{ k: 'toUrl', t: 'Link added by JavaScript', w: 420, f: 'url' }, PAGE],
+    r => ((r.renderDiff && r.renderDiff.jsOnlySample) || []).map(u => ({ toUrl: u })),
+  ],
+  mobile_overflow: [
+    ['Element', 'Elements'],
+    [{ k: 'element', t: 'Element sticking out', w: 360 }, { k: 'overflow', t: 'Page overflow (px)', w: 130, f: 'num' }, PAGE],
+    r => (r.mobileWideElements || []).map(e => ({ element: e, overflow: r.mobileOverflowPx })),
+  ],
+  mobile_tap_targets: [
+    ['Target', 'Targets'],
+    [{ k: 'text', t: 'Link or button', w: 220 }, { k: 'size', t: 'Size (px)', w: 90 }, { k: 'html', t: 'HTML', w: 420 }, PAGE],
+    r => r.mobileTapSample || [],
+  ],
+  a11y_serious: 'a11y',
+  a11y_minor: 'a11y',
+  unused_js: 'coverage',
+  unused_css: 'coverage',
+};
+
+function renderRows(issueId, records, urlIds, max) {
+  const spec = RENDER_DETAILS[issueId];
+  const rows = [];
+  let label, cols;
+  for (const id of urlIds || []) {
+    const r = records[id];
+    if (!r) continue;
+    let mine;
+    if (spec === 'diff') {
+      label = ['Change', 'Changes'];
+      cols = [
+        { k: 'field', t: 'What changed', w: 130 },
+        { k: 'raw', t: 'In the HTML', w: 300 },
+        { k: 'rendered', t: 'After JavaScript', w: 300 },
+        PAGE,
+      ];
+      const want = {
+        render_robots_changed: ['metaRobots'],
+        render_canonical_changed: ['canonical'],
+        render_meta_changed: ['title', 'metaDescription', 'h1'],
+      }[issueId];
+      mine = Object.entries((r.renderDiff && r.renderDiff.changed) || {})
+        .filter(([k]) => want.includes(k))
+        .map(([, v]) => ({ field: v.label, raw: v.raw || '(none)', rendered: v.rendered || '(none)' }));
+    } else if (spec === 'amp') {
+      label = ['Page', 'Pages'];
+      cols = [
+        PAGE,
+        { k: 'toUrl', t: 'AMP URL', w: 300, f: 'url' },
+        { k: 'status', t: 'AMP status', w: 85, f: 'status' },
+        { k: 'ampCanonical', t: 'AMP page’s canonical', w: 300, f: 'url' },
+      ];
+      mine = [{ toUrl: r.amphtml, status: r.ampStatus, ampCanonical: r.ampCanonical || '' }];
+    } else if (spec === 'a11y') {
+      label = ['Problem', 'Problems'];
+      cols = [
+        { k: 'impact', t: 'Impact', w: 80 },
+        { k: 'help', t: 'Problem', w: 320 },
+        { k: 'nodes', t: 'Elements', w: 75, f: 'num' },
+        { k: 'target', t: 'Example element', w: 240 },
+        { k: 'wcag', t: 'WCAG', w: 110 },
+        { k: 'toUrl', t: 'How to fix', w: 200, f: 'url' },
+        PAGE,
+      ];
+      const imps = issueId === 'a11y_serious' ? ['critical', 'serious'] : ['moderate', 'minor'];
+      mine = (r.a11yViolations || [])
+        .filter(v => imps.includes(v.impact))
+        .map(v => ({
+          impact: v.impact,
+          help: v.help,
+          nodes: v.nodes,
+          target: (v.sample[0] || {}).target || '',
+          wcag: (v.tags || []).join(' '),
+          toUrl: v.url,
+          rule: v.id,
+        }));
+    } else if (spec === 'coverage') {
+      label = ['File', 'Files'];
+      cols = [
+        { k: 'toUrl', t: 'File', w: 380, f: 'url' },
+        { k: 'unusedKb', t: 'Unused KB', w: 90, f: 'num' },
+        { k: 'totalKb', t: 'Total KB', w: 85, f: 'num' },
+        { k: 'pct', t: 'Unused %', w: 80, f: 'num' },
+        PAGE,
+      ];
+      const type = issueId === 'unused_js' ? 'js' : 'css';
+      mine = ((r.coverage && r.coverage.files) || [])
+        .filter(f => f.type === type && f.unused > 0)
+        .map(f => ({
+          toUrl: f.url,
+          unusedKb: KB(f.unused),
+          totalKb: KB(f.total),
+          pct: f.total ? Math.round((f.unused / f.total) * 100) : 0,
+        }));
+    } else {
+      [label, cols] = spec;
+      mine = spec[2](r);
+    }
+    for (const x of mine) rows.push({ id: r.id, fromUrl: r.url, ...x });
+    if (rows.length >= max) break;
+  }
+  if (spec === 'a11y')
+    rows.sort(
+      (a, b) =>
+        ['critical', 'serious', 'moderate', 'minor'].indexOf(a.impact) - ['critical', 'serious', 'moderate', 'minor'].indexOf(b.impact) ||
+        b.nodes - a.nodes,
+    );
+  if (!cols) cols = typeof spec === 'object' ? spec[1] : [PAGE];
+  return { mode: 'table', label: label || ['Row', 'Rows'], cols, rows };
+}
+
+function issueLinkRows(issueId, records, links, urlIds, max = 20000) {
+  if (RENDER_DETAILS[issueId]) return renderRows(issueId, records, urlIds, max);
+  if (issueId === 'topic_competing' || issueId === 'link_opportunity') return topicRows(issueId, records, urlIds, max);
+  if (issueId === 'spelling_errors' || issueId === 'grammar_errors') return contentIssueRows(issueId, records, urlIds, max);
+  const src = SOURCE_LINK_ISSUES[issueId];
+  if (!src && !TARGET_LINK_ISSUES.has(issueId)) return null;
+  const ids = new Set(urlIds || []);
+  const rows = [];
+  for (const l of links) {
+    const f = records[l.from],
+      t = records[l.to];
+    if (!f || !t || f.kind !== 'html' || !f.internal) continue;
+    if (src ? !ids.has(f.id) || !src(l, f, t) : !ids.has(t.id)) continue;
+    rows.push({
+      id: f.id,
+      to: t.id,
+      fromUrl: f.url,
+      toUrl: t.url,
+      status: t.status,
+      statusText: statusLabel(t),
+      redirectTo: t.redirectUrl || '',
+      anchor: l.type === 'image' ? l.alt || '(image)' : l.anchor || (l.imageLink ? `(image: ${l.alt || 'no alt'})` : ''),
+      where: l.where || (l.inContent ? 'Content' : 'Other'),
+      type: l.type === 'image' ? 'Image' : t.internal ? 'Internal' : 'External',
+      follow: !l.nofollow,
+    });
+    if (rows.length >= max) break;
+  }
+  return { mode: src ? 'source' : 'target', rows };
+}
+
+module.exports = { finalize, ISSUES, ISSUE_BY_ID, summarize, recordIssues, issueLinkRows };

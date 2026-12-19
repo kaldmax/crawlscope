@@ -28,6 +28,14 @@ const HEAVY = new Set([
   'microdataTypes',
   'references',
   'studyMentionSamples',
+  'grammarMatches',
+  'topicTerms',
+  'coverage',
+  'a11yViolations',
+  'renderErrorSample',
+  'renderFailedSample',
+  'mobileTapSample',
+  'renderDiff',
 ]);
 
 function slim(r) {
@@ -87,12 +95,21 @@ function siteInfo(c) {
 function resultPayload() {
   const { crawler: c, result } = ctx;
   if (!result || !c) return null;
-  const site = { ...c.site, sitemapUrls: undefined, sitemapUrlCount: (c.site.sitemapUrls || []).length };
+  // raw search data and logs stay in the main process; the renderer gets the joined summaries
+  const site = {
+    ...c.site,
+    sitemapUrls: undefined,
+    searchData: undefined,
+    feedCheck: undefined,
+    redirectCheck: undefined,
+    sitemapUrlCount: (c.site.sitemapUrls || []).length,
+  };
   return {
     siteFiles: siteInfo(c),
     issues: result.issues,
     siteAI: result.siteAI,
     health: result.health,
+    technical: result.technical,
     summary: result.summary,
     site,
     config: c.config,
@@ -145,18 +162,40 @@ function wireCrawler(c) {
   });
 }
 
-/** Saves a finished crawl to the PostgreSQL history when auto-save is on. */
+/**
+ * Saves a finished or stopped crawl to the PostgreSQL history, as a session that can be opened again.
+ * Inside a project every crawl is saved; without projects only when auto-save is on.
+ */
 function saveToHistory(c) {
   const db = history.status();
-  if (!db.connected || !db.autoSave || c.state !== 'finished' || c.savedId || !ctx.result) return;
+  const inProject = !!require('./accounts').projectId();
+  if (!db.connected || (!db.autoSave && !inProject)) return;
+  if (!['finished', 'stopped'].includes(c.state) || c.site.historyId || c.historySaving || !ctx.result) return;
+  if (!c.records.some(r => r.state === 'done')) return;
+  const label = c.state === 'stopped' ? 'Stopped early' : undefined;
+  // set at once: a second 'done' while the first save is still being written must not save the crawl again
+  c.historySaving = true;
   history
-    .saveCrawl(c, ctx.result)
+    .saveCrawl(c, ctx.result, label)
     .then(r => {
-      c.savedId = r.id;
+      c.site.historyId = r.id;
       send('db:saved', { id: r.id, site: r.site });
     })
-    .catch(e => send('db:saved', { error: errorMessage(e) }));
+    .catch(e => send('db:saved', { error: errorMessage(e) }))
+    .finally(() => (c.historySaving = false));
 }
+
+/** A saved crawl that changed afterwards (AI reviews, re-analysis): update its stored data a little later. */
+let updateTimer = null;
+function updateSaved(c) {
+  if (!c || !c.site.historyId) return;
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(() => {
+    if (c !== ctx.crawler || !history.status().connected) return;
+    history.updateCrawlData(c.site.historyId, c).catch(e => console.error('Could not update the saved crawl:', e.message));
+  }, 5000);
+}
+events.on('crawl-changed', updateSaved);
 
 /** Detaches the current crawl (stopping it if it is still running) and clears its analysis. */
 function dropCrawler() {
@@ -170,9 +209,12 @@ function dropCrawler() {
 
 /** The JS-rendering hook for a crawl config (the Chromium pool is created on first use). */
 function crawlerOpts(config) {
-  if (!config || !config.renderJs) return { renderPage: null };
+  const login = require('./login');
+  // signed in through Configuration → Sign in: send that session's cookies (kept in memory only)
+  const cookiesFor = login.status().signedIn ? login.cookiesFor : null;
+  if (!config || !config.renderJs) return { renderPage: null, cookiesFor };
   if (!ctx.jsRenderer) ctx.jsRenderer = createRenderer(Math.min(4, config.concurrency || 2));
-  return { renderPage: ctx.jsRenderer };
+  return { renderPage: ctx.jsRenderer, cookiesFor };
 }
 
 /* ---------------- starting and opening crawls ---------------- */
@@ -220,8 +262,10 @@ module.exports = {
   siteInfo,
   runFinalize,
   ensureResult,
+  crawlerOpts,
   dropCrawler,
   startCrawl,
   openCrawlData,
   fetchPage,
+  saveToHistory,
 };

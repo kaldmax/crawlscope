@@ -52,7 +52,21 @@ test('migration versions are consecutive from 1', () => {
 test('creates the schema in an empty database', { skip }, () =>
   inSchema(async schema => {
     assert.deepEqual(await migrate(pool, schema), { from: 0, to: LATEST });
-    assert.deepEqual(await tables(schema), ['crawl_issues', 'crawl_pages', 'crawls', 'schema_version']);
+    assert.deepEqual(await tables(schema), [
+      'ai_visibility_answers',
+      'ai_visibility_runs',
+      'competitor_runs',
+      'crawl_data',
+      'crawl_issues',
+      'crawl_pages',
+      'crawls',
+      'project_files',
+      'project_members',
+      'projects',
+      'schema_version',
+      'sessions',
+      'users',
+    ]);
     assert.equal(await version(schema), LATEST);
     // running it again changes nothing
     assert.deepEqual(await migrate(pool, schema), { from: LATEST, to: LATEST });

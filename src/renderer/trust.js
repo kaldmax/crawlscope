@@ -60,14 +60,14 @@ const TrustUI = {
       redo: !!redo,
     };
   },
-  async start(ids, redo) {
+  async start(ids, redo, over) {
     if (!S.rows.length) return App.toast('Crawl a website first', 'bad');
     if (!AIUI.ready()) {
       setTab('aiinsights');
       return App.toast(`Connect ${AIUI.name()} first`, 'bad');
     }
     if (ids) TS.audits[ids[0]] = undefined;
-    const res = await cs.trustStart(TrustUI.opts(ids, redo || !!ids));
+    const res = await cs.trustStart({ ...TrustUI.opts(ids, redo || !!ids), ...(over || {}) });
     if (!res.ok) return App.toast(res.error, 'bad');
     App.toast(`Trust audit started for ${res.total} page${res.total > 1 ? 's' : ''}`);
   },
@@ -88,6 +88,7 @@ const TrustUI = {
       );
     }
     if (S.tab === 'trust') Views.trust(document.querySelector('#customView'));
+    if (window.YmylUI) YmylUI.onProgress(st);
     if (S.record && S.detailTab === 'trust') {
       if (st.finished) TS.audits[S.record.id] = undefined;
       TrustUI.renderPage(document.querySelector('#dview'), S.record);
@@ -197,7 +198,7 @@ function signalsHtml(s) {
       ${row('Study / research phrases', s.studyMentions ? `${s.studyMentions}${s.unsourcedClaims ? ' <span class="bad-t">— no sources linked</span>' : ''}<div class="small muted">${(s.studyMentionSamples || []).map(x => '“' + esc(x) + '”').join(', ')}</div>` : '0')}
       ${row('Quotes without source', s.quotesWithoutSource || 0)}
     </table>
-    ${refs.length ? `<h4>Cited sources</h4><table class="tbl refs">${refs.map(x => `<tr><td><a href="#" data-url="${esc(x.url)}">${esc(x.host)}</a>${x.scholarly ? ' <span class="vchip good">scholarly</span>' : x.authority ? ' <span class="vchip good">authority</span>' : ''}<div class="small muted">${esc(x.anchor)}</div></td></tr>`).join('')}</table>` : ''}
+    ${refs.length ? `<h4>Cited sources</h4><table class="tbl refs">${refs.map(x => `<tr><td>${lnk(x.url, x.host)}${x.scholarly ? ' <span class="vchip good">scholarly</span>' : x.authority ? ' <span class="vchip good">authority</span>' : ''}<div class="small muted">${esc(x.anchor)}</div></td></tr>`).join('')}</table>` : ''}
   </div></div>`;
 }
 
@@ -210,7 +211,14 @@ function trustAuditHtml(a) {
       ? `<h4 class="ai-sec">${title}</h4><table class="tbl rv-f"><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`
       : '';
   const link = u =>
-    u ? `<a href="#" data-url="${esc(u)}" class="small">${esc(u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</a>` : '';
+    u
+      ? `<span class="small">${lnk(
+          u,
+          prettyUrl(u)
+            .replace(/^https?:\/\/(www\.)?/, '')
+            .slice(0, 60),
+        )}</span>`
+      : '';
   return `<div class="rv">
     <div class="rv-head">${Charts.ring(a.score || 0, 'Trust', '')}<div class="rv-sum"><div class="rv-verdict">${esc(a.verdict)}</div>
       <div class="sc-chips">${chip('Accuracy', s.accuracy)}${chip('Sourcing', s.sourcing)}${chip('Legal', s.legal)}${chip('Originality', s.originality)}</div>
@@ -284,7 +292,7 @@ Views.trust = function (el) {
   el.innerHTML = `<div class="dash">
     <div class="card rv-ctl"><div class="ai-res-h"><h4>✦ Trust & Compliance audit</h4><div class="spacer"></div><button class="btn small" data-act="ai-settings">Audit settings…</button></div>
       <p class="muted">${esc(AIUI.ready() ? AIUI.name() : 'The AI')} checks each page for: <b>${names.map(esc).join(', ') || 'all checks'}</b>. ${c.trustWeb ? 'Claims and sources are <b>verified with live web search</b> (slower, more accurate).' : 'Web search is off: claims are judged from the AI’s knowledge and the fetched sources.'} Next run: up to <b>${c.trustMax || 10}</b> pages.</p>
-      ${running ? TrustUI.progress() : `<div class="btnrow"><button class="btn primary" data-trust="run" ${hasCrawl && AIUI.ready() ? '' : 'disabled'}>Audit ${list.length ? 'more ' : ''}pages</button>${list.length ? '<button class="btn" data-trust="redo">Audit again from scratch</button>' : ''}${!AIUI.ready() ? ' <a href="#" data-goto="aiinsights">Connect Claude or ChatGPT →</a>' : ''}${!hasCrawl ? ' <span class="muted">Crawl a website first.</span>' : ''}</div>`}
+      ${running ? TrustUI.progress() : `<div class="btnrow"><button class="btn primary" data-trust="run" ${hasCrawl && AIUI.ready() ? '' : 'disabled'}>Audit ${list.length ? 'more ' : ''}pages</button>${list.length ? '<button class="btn" data-trust="redo">Audit again from scratch</button>' : ''}${!AIUI.ready() ? ' ' + AIUI.connectLink() : ''}${!hasCrawl ? ' <span class="muted">Crawl a website first.</span>' : ''}</div>`}
     </div>
     ${
       hasCrawl
@@ -318,13 +326,13 @@ Views.trust = function (el) {
     ${
       list.length
         ? `<div class="card"><h4>AI-audited pages <span class="muted small">(lowest trust first — click a row for claims, sources and fixes)</span></h4><table class="tbl rv-t"><thead><tr><th>Page</th><th>Trust</th><th>Accuracy</th><th>Sourcing</th><th>Legal</th><th>Originality</th><th>Bad claims</th><th>Unverified</th><th>Bad refs</th><th>Risks</th><th>Verdict</th></tr></thead><tbody>
-      ${list.map(x => `<tr class="click" data-rid="${x.id}"><td class="u">${esc(decodeURI(x.url))}</td><td><b class="${tcls(x.score)}">${x.score ?? '–'}</b></td>${['accuracy', 'sourcing', 'legal', 'originality'].map(k => `<td class="${x.scores[k] == null ? 'muted' : tcls(x.scores[k])}">${x.scores[k] ?? '–'}</td>`).join('')}<td class="${x.nBadClaims ? 'bad-t' : ''}">${x.nBadClaims}</td><td>${x.nUnverified}</td><td class="${x.nBadRefs ? 'warn-t' : ''}">${x.nBadRefs}</td><td>${x.nRisks}</td><td class="vd">${esc(x.verdict)}</td></tr>`).join('')}
+      ${list.map(x => `<tr class="click" data-rid="${x.id}"><td class="u">${lnkDrill(x.url)}</td><td><b class="${tcls(x.score)}">${x.score ?? '–'}</b></td>${['accuracy', 'sourcing', 'legal', 'originality'].map(k => `<td class="${x.scores[k] == null ? 'muted' : tcls(x.scores[k])}">${x.scores[k] ?? '–'}</td>`).join('')}<td class="${x.nBadClaims ? 'bad-t' : ''}">${x.nBadClaims}</td><td>${x.nUnverified}</td><td class="${x.nBadRefs ? 'warn-t' : ''}">${x.nBadRefs}</td><td>${x.nRisks}</td><td class="vd">${esc(x.verdict)}</td></tr>`).join('')}
     </tbody></table></div>`
         : hasCrawl && !running
           ? '<div class="card muted">No pages audited by AI yet. The crawl checks above need no AI.</div>'
           : ''
     }
-    ${failed.length ? `<div class="card"><h4>Failed (${failed.length})</h4>${failed.map(x => `<div class="small"><span class="u">${esc(x.url)}</span> — <span class="bad-t">${esc(x.error)}</span></div>`).join('')}</div>` : ''}
+    ${failed.length ? `<div class="card"><h4>Failed (${failed.length})</h4>${failed.map(x => `<div class="small">${lnk(x.url, x.url)} — <span class="bad-t">${esc(x.error)}</span></div>`).join('')}</div>` : ''}
     ${
       pages.length
         ? `<div class="card"><h4>Trust signals by page <span class="muted small">(no AI · lowest first)</span></h4><table class="tbl rv-t"><thead><tr><th>Page</th><th>Score</th><th>Sources</th><th>Research phrases</th><th>Missing</th></tr></thead><tbody>
@@ -334,7 +342,7 @@ Views.trust = function (el) {
         .slice(0, 60)
         .map(
           r =>
-            `<tr class="click" data-rid="${r.id}"><td class="u">${esc(decodeURI(r.url))}</td><td><b class="${tcls(r.trust.score)}">${r.trust.score}</b></td><td>${r.referenceCount || 0}</td><td class="${r.unsourcedClaims ? 'bad-t' : ''}">${r.studyMentions || 0}</td><td class="small muted">${r.trust.failed.map(esc).join(' · ')}</td></tr>`,
+            `<tr class="click" data-rid="${r.id}"><td class="u">${lnkDrill(r.url)}</td><td><b class="${tcls(r.trust.score)}">${r.trust.score}</b></td><td>${r.referenceCount || 0}</td><td class="${r.unsourcedClaims ? 'bad-t' : ''}">${r.studyMentions || 0}</td><td class="small muted">${r.trust.failed.map(esc).join(' · ')}</td></tr>`,
         )
         .join('')}
     </tbody></table></div>`

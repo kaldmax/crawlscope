@@ -9,24 +9,15 @@ const currentSite = () => (ctx.crawler ? (ctx.crawler.site.host || '').replace(/
 
 function register() {
   ipcMain.handle('db:status', () => history.status());
-  ipcMain.handle(
-    'db:test',
-    safe(async s => ({ info: await history.test(s) })),
-  );
-  ipcMain.handle(
-    'db:connect',
-    safe(async s => ({ info: await history.connect(s), status: history.status() })),
-  );
-  ipcMain.handle('db:disconnect', () => history.disconnect());
   ipcMain.handle('db:autosave', (e, v) => history.setAutoSave(v));
   ipcMain.handle(
     'db:save',
     safe(async a => {
       const c = ctx.crawler;
       if (!c || !ctx.result) throw new Error('Finish a crawl first.');
-      if (c.savedId) throw new Error(`This crawl is already saved in the history (#${c.savedId}).`);
+      if (c.site.historyId) throw new Error(`This crawl is already saved in the history (#${c.site.historyId}).`);
       const r = await history.saveCrawl(c, ctx.result, a && a.label);
-      c.savedId = r.id;
+      c.site.historyId = r.id;
       return r;
     }),
   );
@@ -36,7 +27,27 @@ function register() {
   );
   ipcMain.handle(
     'db:crawls',
-    safe(async site => ({ crawls: await history.crawls(site) })),
+    safe(async site => ({
+      crawls: await history.crawls(site),
+      steps: await history.steps(site),
+      openId: ctx.crawler ? ctx.crawler.site.historyId || null : null,
+    })),
+  );
+  // opens a saved crawl session in the window, as if it had just been crawled
+  ipcMain.handle(
+    'db:open',
+    safe(async a => {
+      const c = ctx.crawler;
+      if (c && (c.state === 'running' || c.state === 'paused')) throw new Error('Stop the crawl that is running first.');
+      const id = Number(a && a.id);
+      const data = await history.loadCrawlData(id);
+      // keep the crawl that is open now as the project's last crawl before replacing it
+      const session = require('../crawl-session');
+      const opened = session.openCrawlData(data);
+      opened.site.historyId = id;
+      require('../recovery').discard();
+      return { id, config: data.config, crawled: opened.stats().crawled };
+    }),
   );
   ipcMain.handle(
     'db:compare',

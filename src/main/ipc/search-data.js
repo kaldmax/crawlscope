@@ -73,7 +73,13 @@ async function importFiles(a) {
       }
       x.at = Date.now();
       ctx.sdata.imports = ctx.sdata.imports.filter(i => i.name !== x.name).concat(x);
-      added.push({ name: x.name, kind: x.kind, count: x.count });
+      let note;
+      try {
+        note = await require('../accounts').fileAdded(x);
+      } catch (err) {
+        note = `${x.name} could not be saved with the project: ${err.message}`;
+      }
+      added.push({ name: x.name, kind: x.kind, count: x.count, note });
     }
   }
   dataAdded();
@@ -160,7 +166,11 @@ function register() {
 
   ipcMain.handle('data:import', safe(importFiles));
   ipcMain.handle('data:remove', (e, n) => {
-    ctx.sdata.imports.splice(n, 1);
+    const [gone] = ctx.sdata.imports.splice(n, 1);
+    if (gone)
+      require('../accounts')
+        .fileRemoved(gone.name)
+        .catch(() => {});
     return refreshAfterData();
   });
   ipcMain.handle('data:clear-source', (e, k) => {

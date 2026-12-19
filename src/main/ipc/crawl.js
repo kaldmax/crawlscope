@@ -1,7 +1,10 @@
 'use strict';
 /** IPC: crawl control, and reading records, links and the link graph of the current crawl. */
-const { ipcMain, shell } = require('electron');
-const { ISSUES } = require('../../core/issues');
+const { ipcMain, shell, clipboard } = require('electron');
+const integrations = require('../integrations');
+const { testRobots } = require('../../core/robots');
+const { ISSUES, issueLinkRows } = require('../../core/issues');
+const { assignSegments } = require('../../core/segments-node');
 const { USER_AGENTS } = require('../../core/aibots');
 const { ctx } = require('../state');
 const session = require('../crawl-session');
@@ -119,8 +122,42 @@ function register() {
   });
 
   ipcMain.handle('psi:run', (e, opts) => runPageSpeed(opts));
+  // URL segments changed in Configuration: re-tag the crawl so exports and reports use them
+  ipcMain.handle('segments:set', (e, { text } = {}) => {
+    const c = ctx.crawler;
+    if (!c) return false;
+    c.config.segmentsText = String(text || '');
+    assignSegments(c.records, { ...c.config, startUrl: c.site.startUrl || c.config.startUrl });
+    return true;
+  });
+  // the links behind a link issue: where each broken / redirected / bad link is and what it points to
+  ipcMain.handle('issue:links', (e, issueId) => {
+    const c = ctx.crawler;
+    if (!c) return null;
+    const issue = (session.ensureResult().issues || []).find(i => i.id === issueId);
+    return issue ? issueLinkRows(issueId, c.records, c.links, issue.urls) : null;
+  });
+  ipcMain.handle('robots:test', async (e, { text, urls, agents, live } = {}) => {
+    try {
+      let body = text;
+      if (live) {
+        const origin = new URL(String((urls || [])[0] || '').trim()).origin;
+        const res = await fetch(origin + '/robots.txt', { signal: AbortSignal.timeout(20000), redirect: 'follow' });
+        body = res.ok ? await res.text() : '';
+      }
+      return { ok: true, text: body, rows: testRobots({ text: body, urls, agents }) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
   ipcMain.handle('shell:open', (e, url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return true;
+  });
+  // copy a link; only plain text up to 8 KB
+  ipcMain.handle('clipboard:write', (e, text) => {
+    if (typeof text !== 'string' || text.length > 8192) return false;
+    clipboard.writeText(text);
     return true;
   });
 }
@@ -129,9 +166,13 @@ function register() {
 async function runPageSpeed({ url, strategy, key }) {
   const q = new URLSearchParams({ url, strategy: strategy || 'mobile' });
   ['performance', 'accessibility', 'best-practices', 'seo'].forEach(c => q.append('category', c));
-  if (key) q.set('key', key);
+  // a key typed in the PageSpeed field wins; otherwise the one saved under Integrations
+  const k = key || integrations.get('google_api').key || '';
   try {
-    const res = await fetch('https://www.googleapis.com/pagespeedonline/v5/runPagespeed?' + q, { signal: AbortSignal.timeout(90000) });
+    const res = await fetch('https://www.googleapis.com/pagespeedonline/v5/runPagespeed?' + q, {
+      headers: k ? { 'x-goog-api-key': k } : {},
+      signal: AbortSignal.timeout(90000),
+    });
     const j = await res.json();
     if (j.error) return { ok: false, error: j.error.message };
     const lh = j.lighthouseResult || {};
@@ -158,4 +199,4 @@ async function runPageSpeed({ url, strategy, key }) {
   }
 }
 
-module.exports = { register };
+module.exports = { register, runPageSpeed };

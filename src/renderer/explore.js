@@ -130,7 +130,7 @@ const Explorer = {
     panel.innerHTML = `<div class="ex-h">
         <div class="ex-nav"><button class="btn small" data-x="back" title="Back">‹ Back</button><div class="ex-crumbs">${crumbs}</div><div class="spacer"></div>${r ? `<button class="btn small" data-x="browser">Open in browser</button><button class="btn small" data-x="grid">Show in grid</button>` : ''}<button class="btn small" data-x="close">✕</button></div>
         <h3>${r ? esc(r.title || exPath(r.url).path) : `Section ${esc(prefix)}`}</h3>
-        <div class="u muted small">${esc(url ? decodeURI(url) : host + prefix)}</div>
+        <div class="muted small">${url ? lnk(url) : `<span class="u">${esc(host + prefix)}</span>`}</div>
         ${
           EX.stack.length > 1
             ? `<div class="ex-trail small muted">Path: ${EX.stack
@@ -162,7 +162,7 @@ const Explorer = {
                   .map(x => {
                     const y = x.rec;
                     const n = EX.tab === 'section' ? sub(y) : x.link.n;
-                    return `<tr class="click" data-go="${y.id}"><td><div class="ex-title">${esc(y.title || '(no title)')}</div><div class="u small muted">${esc(exPath(y.url).path)}</div></td><td class="r"><span class="${statusCls(y.status)}">${y.status || '—'}</span></td><td class="r">${y.wordCount ?? ''}</td><td class="r ${(y.issues || []).length ? 'warn-t' : ''}">${(y.issues || []).length}</td><td class="r">${n || ''}</td><td class="r ex-go">›</td></tr>`;
+                    return `<tr class="click" data-go="${y.id}"><td><div class="ex-title">${esc(y.title || '(no title)')}</div><div class="small muted">${lnkDrill(y.url, exPath(y.url).path)}</div></td><td class="r"><span class="${statusCls(y.status)}">${y.status || '—'}</span></td><td class="r">${y.wordCount ?? ''}</td><td class="r ${(y.issues || []).length ? 'warn-t' : ''}">${(y.issues || []).length}</td><td class="r">${n || ''}</td><td class="r ex-go">›</td></tr>`;
                   })
                   .join(
                     '',

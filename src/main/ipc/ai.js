@@ -10,6 +10,8 @@ const { renderMarkdown } = require('../../core/markdown');
 const aiPrompts = require('../../core/ai-prompts');
 const aiReview = require('../../core/ai-review');
 const aiTrust = require('../../core/ai-trust');
+const aiCustom = require('../../core/ai-custom');
+const { ymylReport } = require('../../core/ymyl');
 const aiProviders = require('../ai-providers');
 const shots = require('../screenshotter');
 const { ctx, events, send } = require('../state');
@@ -130,7 +132,7 @@ async function runTask({ task, provider, model, id, question }) {
 /* ------------------------------------------------------------------ */
 /* Background jobs (AI page review, trust audit)                       */
 /* ------------------------------------------------------------------ */
-const jobs = { review: null, trust: null };
+const jobs = { review: null, trust: null, custom: null };
 
 function jobState(kind) {
   const j = jobs[kind];
@@ -381,7 +383,117 @@ const TRUST_KEYS = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* ---- Custom AI prompts: the user's own question asked of every page ---- */
+let customId = null; // the prompt the custom job is running
+const IMAGE_TYPES = /^image\/(png|jpe?g|webp|gif)$/;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+async function imageData(c, src) {
+  try {
+    const res = await session.fetchPage(c, src, 15000);
+    const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!res.ok || !IMAGE_TYPES.test(mime)) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length && buf.length <= MAX_IMAGE_BYTES
+      ? { mime: mime === 'image/jpg' ? 'image/jpeg' : mime, data: buf.toString('base64') }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function customOne(c, rec, def, o) {
+  const t0 = Date.now();
+  let images = [];
+  let attach = [];
+  if (def.output === 'alt') {
+    const cands = aiCustom.altCandidates(c, rec);
+    if (!cands.length) return { url: rec.url, answer: 'No images', at: Date.now(), ms: 0 };
+    const datas = await Promise.all(cands.map(x => imageData(c, x.src)));
+    images = cands.filter((x, i) => datas[i]).map((x, i) => ({ ...x, n: i + 1 }));
+    attach = datas.filter(Boolean);
+    if (!images.length) throw new Error('None of the page’s images could be downloaded.');
+  }
+  const html = def.content !== false ? await pageHtml(c, rec.url) : '';
+  const text = html ? aiReview.extractPageText(html) : '';
+  const p = aiCustom.buildPrompt(def, rec, { text, images, language: o.language });
+  const out = await aiProviders.complete(o.provider, { ...p, model: o.model, images: attach, timeoutMs: 180000, group: 'custom' });
+  return {
+    url: rec.url,
+    ...aiCustom.parseAnswer(def, out.text, images),
+    provider: out.provider,
+    model: out.model,
+    ms: Date.now() - t0,
+    at: Date.now(),
+  };
+}
+
+function customStore(c, def) {
+  const ins = insightsOf(c);
+  ins.custom = ins.custom || {};
+  const slot = (ins.custom[def.id] = ins.custom[def.id] || { def, results: {} });
+  slot.def = def;
+  return slot;
+}
+
+function startCustom(o) {
+  const c = ctx.crawler;
+  if (!c) return { ok: false, error: 'Crawl a website first.' };
+  if (jobRunning('custom')) return { ok: false, error: 'A custom prompt is already running.' };
+  let def;
+  try {
+    def = aiCustom.cleanDef(o.def || {});
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+  const slot = customStore(c, def);
+  if (o.redo && !(o.ids && o.ids.length)) slot.results = {};
+  const records = pickRecords(c, o, slot.results);
+  if (!records.length) return { ok: false, error: 'No pages to run (the selected pages already have an answer).' };
+  customId = def.id;
+  startJob('custom', {
+    c,
+    records,
+    concurrency: o.concurrency,
+    work: rec => customOne(c, rec, def, o),
+    store(rec, r, err) {
+      slot.results[rec.id] = err ? { url: rec.url, error: err.message, at: Date.now() } : r;
+    },
+  });
+  return { ok: true, total: records.length };
+}
+
+function customResults(id) {
+  const ins = currentInsights();
+  const slot = ins && ins.custom && ins.custom[id];
+  if (!slot) return { def: null, results: [], distribution: {} };
+  return {
+    def: slot.def,
+    results: Object.entries(slot.results).map(([rid, r]) => ({ id: Number(rid), ...r })),
+    distribution: aiCustom.distribution(slot.def, slot.results),
+  };
+}
+
 function register() {
+  ipcMain.handle('ai:custom:presets', () => ({ presets: aiCustom.PRESETS, outputs: aiCustom.OUTPUTS }));
+  ipcMain.handle('ai:custom:start', (e, o) => startCustom(o));
+  ipcMain.handle('ai:custom:stop', () => stopJob('custom'));
+  ipcMain.handle('ai:custom:state', () => ({ ...jobState('custom'), promptId: customId }));
+  ipcMain.handle('ai:custom:results', (e, id) => customResults(id));
+  ipcMain.handle('ai:custom:list', () => {
+    const ins = currentInsights();
+    return Object.values((ins && ins.custom) || {}).map(s => ({ id: s.def.id, name: s.def.name, count: Object.keys(s.results).length }));
+  });
+  ipcMain.handle('ai:custom:csv', (e, id) => {
+    const ins = currentInsights();
+    const slot = ins && ins.custom && ins.custom[id];
+    if (!slot) return null;
+    const q = v => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    return aiCustom
+      .resultsCsvRows(slot.def, slot.results)
+      .map(r => r.map(q).join(','))
+      .join('\n');
+  });
   ipcMain.handle('ai:providers', () => aiProviders.detectAll());
   ipcMain.handle('ai:signin', (e, id) => aiProviders.openSignIn(id));
   ipcMain.handle('ai:cancel', () => aiProviders.cancel('task'));
@@ -446,6 +558,19 @@ function register() {
       ...(x.error ? {} : aiTrust.trustSummary(x)),
       at: x.at,
     }));
+  });
+  ipcMain.handle('ymyl:page', (e, id) => {
+    const c = ctx.crawler;
+    const rec = c && c.records[id];
+    if (!rec) return null;
+    const a = currentInsights() && currentInsights().trust && currentInsights().trust[id];
+    return {
+      report: ymylReport(rec),
+      ai: a && !a.error ? a.ymyl || null : null,
+      aiError: a && a.error ? a.error : null,
+      aiAt: a && a.at,
+      aiProvider: a && a.provider,
+    };
   });
   ipcMain.handle('trust:page', (e, id) => {
     const r = ctx.crawler && ctx.crawler.records[id];

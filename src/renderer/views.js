@@ -12,11 +12,13 @@ const STATUS_COLORS = {
 };
 
 const Charts = {
+  /** A 0–100 score ring. A null score (not worked out yet) shows an empty ring with a dash, not a red 0. */
   ring(score, label, sub) {
+    const none = score == null;
     const s = score || 0;
     const c = s >= 80 ? PALETTE.good : s >= 50 ? PALETTE.warn : PALETTE.bad;
-    const len = (s / 100) * 251.3;
-    return `<div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" class="ring-bg"/><circle cx="50" cy="50" r="40" fill="none" stroke="${c}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${len} 251.3" transform="rotate(-90 50 50)"/><text x="50" y="57" text-anchor="middle">${s}</text></svg><div class="ring-l">${esc(label)}</div>${sub ? `<div class="ring-s">${esc(sub)}</div>` : ''}</div>`;
+    const len = none ? 0 : (s / 100) * 251.3;
+    return `<div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" class="ring-bg"/>${none ? '' : `<circle cx="50" cy="50" r="40" fill="none" stroke="${c}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${len} 251.3" transform="rotate(-90 50 50)"/>`}<text x="50" y="57" text-anchor="middle">${none ? '–' : s}</text></svg><div class="ring-l">${esc(label)}</div>${sub ? `<div class="ring-s">${esc(sub)}</div>` : ''}</div>`;
   },
   donut(entries) {
     const total = entries.reduce((a, e) => a + e[1], 0) || 1;
@@ -100,7 +102,7 @@ const Views = {
         <div class="kpi"><div class="kv bad-t">${hi.reduce((a, i) => a + i.count, 0).toLocaleString()}</div><div class="kl">High-priority issues</div></div>
         <div class="kpi"><div class="kv">${avgRt} <small>ms</small></div><div class="kl">Avg response</div></div>
       </div>
-      <div class="rings card">${Charts.ring(res ? res.health : 0, 'SEO Health', res ? '' : 'after crawl')}${Charts.ring(ai ? ai.avgGeo : 0, 'GEO', 'Generative engines')}${Charts.ring(ai ? ai.avgAeo : 0, 'AEO', 'Answer engines')}${Charts.ring(ai ? ai.avgAio : 0, 'AIO', 'AI Overviews')}</div>
+      <div class="rings card">${Charts.ring(res ? res.health : null, 'SEO Health', res ? '' : 'after the crawl')}${Charts.ring(ai ? ai.avgGeo : null, 'GEO', ai ? 'Generative engines' : 'after the crawl')}${Charts.ring(ai ? ai.avgAeo : null, 'AEO', ai ? 'Answer engines' : 'after the crawl')}${Charts.ring(ai ? ai.avgAio : null, 'AIO', ai ? 'AI Overviews' : 'after the crawl')}</div>
       ${siteFilesCard(S)}
       ${window.AIUI ? AIUI.dashCard() : ''}
       <div class="cards3">
@@ -279,6 +281,376 @@ const Views = {
         App.goToRecord(Number(n.dataset.rid), 'internal');
       }),
     );
+  },
+
+  topics(el, S) {
+    const t = S.result && S.result.site && S.result.site.topics;
+    if (!t || !t.clusters) {
+      el.innerHTML = `<div class="dash"><div class="hero"><h2>Topics</h2><p>${S.state === 'running' ? 'Topics are worked out when the crawl finishes.' : 'Crawl a site to group its pages by topic.'}</p></div></div>`;
+      return;
+    }
+    const by = id => S.byId.get(id);
+    const n = v => (v == null ? '–' : Number(v).toLocaleString());
+    const link = id => {
+      const r = by(id);
+      return r ? `<a href="#" data-rid="${r.id}" title="${esc(r.url)}">${esc(r.title || prettyUrl(r.url))}</a>` : '';
+    };
+    const hasGsc = t.clusters.some(c => c.impressions);
+    el.innerHTML = `<div class="dash">
+      <div class="card"><h4>Topic clusters <small>${n(t.clusters.length)} clusters · ${n(t.pages)} indexable pages · ${n(t.unclustered)} on a topic of their own</small></h4>
+      <p class="muted small">Pages grouped by what their titles, headings and text are about. Each cluster should have one strong main page (the hub) that links to the others.</p>
+      <table class="seg-t"><thead><tr><th>Topic</th><th>Pages</th><th>Main page (most link equity)</th><th>Avg words</th><th>Avg inlinks</th>${hasGsc ? '<th>Clicks</th><th>Impressions</th>' : ''}</tr></thead><tbody>${t.clusters
+        .slice(0, 150)
+        .map(
+          c =>
+            `<tr data-cl="${c.id}"><td><b>${esc(c.label)}</b></td><td>${n(c.size)}</td><td class="u">${link(c.hub)}</td><td>${n(c.avgWords)}</td><td${c.avgInlinks < 2 ? ' class="warnc"' : ''}>${c.avgInlinks}</td>${hasGsc ? `<td>${n(c.clicks)}</td><td>${n(c.impressions)}</td>` : ''}</tr><tr class="cl-pages" data-clp="${c.id}" hidden><td colspan="7">${c.sample.map(link).join('<br>')}${c.size > c.sample.length ? `<br><span class="muted">…and ${c.size - c.sample.length} more</span>` : ''}</td></tr>`,
+        )
+        .join('')}</tbody></table></div>
+      <div class="card"><h4>Pages competing for the same topic <small>${n(t.pairs.length)} pairs</small></h4>
+      ${
+        t.pairs.length
+          ? `<table class="seg-t"><thead><tr><th>Page</th><th>Competes with</th><th>Overlap</th></tr></thead><tbody>${t.pairs
+              .slice(0, 50)
+              .map(p => `<tr><td class="u">${link(p.a)}</td><td class="u">${link(p.b)}</td><td>${p.sim}%</td></tr>`)
+              .join(
+                '',
+              )}</tbody></table>${t.pairs.length > 50 ? '<p class="muted small">See all in Issues › Pages competing for the same topic.</p>' : ''}`
+          : '<p class="muted">No two pages cover nearly the same topic.</p>'
+      }</div>
+      <div class="card"><h4>Internal link opportunities <small>${n(t.opportunities.length)} suggested links</small></h4>
+      <p class="muted small">Related pages that don’t link to weakly linked pages yet. Adding these links passes authority to the pages that need it and helps visitors find them.</p>
+      ${
+        t.opportunities.length
+          ? `<table class="seg-t"><thead><tr><th>Add a link on</th><th>Linking to</th><th>Relatedness</th></tr></thead><tbody>${t.opportunities
+              .slice(0, 50)
+              .map(o => `<tr><td class="u">${link(o.from)}</td><td class="u">${link(o.to)}</td><td>${o.sim}%</td></tr>`)
+              .join(
+                '',
+              )}</tbody></table>${t.opportunities.length > 50 ? '<p class="muted small">See all, with suggested link text, in Issues › Internal link opportunities.</p>' : ''}`
+          : '<p class="muted">Related pages already link to each other.</p>'
+      }</div></div>`;
+    el.querySelectorAll('[data-rid]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        Explorer.open(Number(a.dataset.rid));
+      }),
+    );
+    el.querySelectorAll('[data-cl]').forEach(tr =>
+      tr.addEventListener('click', () => {
+        const p = el.querySelector(`[data-clp="${tr.dataset.cl}"]`);
+        p.hidden = !p.hidden;
+      }),
+    );
+  },
+
+  logs(el, S) {
+    const L = S.result && S.result.site && S.result.site.logSummary;
+    if (!L || L.error) {
+      el.innerHTML = `<div class="dash"><div class="hero"><h2>Server logs</h2>
+        <p>See what Googlebot, Bingbot and AI crawlers (GPTBot, ClaudeBot, PerplexityBot…) really request: which pages they visit and how often, the errors they get, crawl budget spent on redirects and junk URLs, pages they never visit, and fake bots.</p>
+        <p>${L && L.error ? `<span class="bad">${esc(L.error)}</span>` : ''}<button class="btn primary" id="lgImport">Import access logs…</button></p>
+        <p class="muted small">Nginx and Apache access logs, IIS and CloudFront (W3C), Cloudflare, Fastly and Vercel (JSON lines) and CSV exports, plain or .gz. Several files at once. Logs are read on this computer; only bot visits are kept, and only as totals. To check bots are real, CrawlScope downloads the IP lists Google, Bing, OpenAI and Perplexity publish and looks up bot IPs in DNS.</p>
+        ${S.rows.length ? '' : '<p class="muted small">Crawl the site too, so log visits can be matched to its pages.</p>'}</div></div>`;
+      const b = el.querySelector('#lgImport');
+      if (b) b.onclick = () => App.importLogs();
+      return;
+    }
+    const n = v => (v == null ? '–' : Number(v).toLocaleString());
+    const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '–');
+    const link = (url, id) =>
+      id != null && S.byId.get(id)
+        ? `<a href="#" data-rid="${id}" title="${esc(url)}">${esc(prettyUrl(url))}</a>`
+        : `<span title="${esc(url)}">${esc(prettyUrl(url))}</span> <a href="#" class="muted small" data-ext="${esc(url)}">↗</a>`;
+    const statusSum = st => {
+      const g = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0 };
+      for (const [k, v] of Object.entries(st)) if (g[k[0] + 'xx'] !== undefined) g[k[0] + 'xx'] += v;
+      return g;
+    };
+    const bots = L.bots.filter(b => b.hits);
+    // daily hits for the main bot families
+    const days = new Set();
+    for (const b of bots) for (const d of Object.keys(b.days)) if (d !== 'unknown') days.add(d);
+    const dayList = [...days].sort();
+    const fam = [
+      ['Google', b => b.family === 'Google' && b.search, '#4f8cff'],
+      ['Bing', b => b.family === 'Bing', '#2bb3a3'],
+      ['AI bots', b => b.ai, '#d9a441'],
+    ];
+    const series = fam.map(([name, f, color]) => ({
+      name,
+      color,
+      v: dayList.map(d => bots.filter(f).reduce((s, b) => s + (b.days[d] || 0) - 0, 0)),
+    }));
+    const maxDay = Math.max(1, ...series.flatMap(s => s.v));
+    const W = 900,
+      H = 140;
+    const chart = dayList.length
+      ? `<svg viewBox="0 0 ${W} ${H + 18}" class="lg-chart" preserveAspectRatio="none">${series
+          .map(s => {
+            const pts = s.v
+              .map((v, i) => `${dayList.length === 1 ? W / 2 : (i / (dayList.length - 1)) * W},${H - (v / maxDay) * (H - 6)}`)
+              .join(' ');
+            return `<polyline fill="none" stroke="${s.color}" stroke-width="2" points="${pts}"/>`;
+          })
+          .join(
+            '',
+          )}<text x="0" y="${H + 14}" class="ax">${esc(dayList[0])}</text><text x="${W}" y="${H + 14}" class="ax" text-anchor="end">${esc(dayList[dayList.length - 1])}</text></svg><div class="lg-legend"><span class="muted">Peak ${n(maxDay)} requests a day</span>${series.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>`
+      : '<p class="muted">The logs have no dates.</p>';
+    const c = L.categories;
+    const catRows = [
+      ['Indexable pages', c.indexable, ''],
+      ['Not found by the crawl', c.notInCrawl, 'warn'],
+      ['Non-indexable (noindex, canonicalised)', c.nonIndexable, 'bad'],
+      ['Redirects', c.redirect, 'bad'],
+      ['Client errors (4xx)', c.clientError, 'bad'],
+      ['Server errors (5xx)', c.serverError, 'bad'],
+      ['Parameter URLs', c.parameters, 'bad'],
+      ['Files (CSS, JS, images…)', c.resources, ''],
+    ];
+    const catTotal = catRows.reduce((s, r) => s + r[1], 0);
+    el.innerHTML = `<div class="dash">
+      <div class="card"><h4>Server logs <small>${esc(L.from || '?')} → ${esc(L.to || '?')} · ${n(L.days)} day${L.days === 1 ? '' : 's'} · ${n(L.lines)} lines · ${L.files.length} file${L.files.length === 1 ? '' : 's'}</small>
+        <span class="right"><button class="btn small" id="lgImport">Add log files…</button> <button class="btn small" id="lgReverify">Check bots again</button> <button class="btn small" id="lgClear">Remove logs</button></span></h4>
+      ${L.truncated ? '<p class="warn-t small">The logs have more than 150,000 distinct URLs visited by bots; the rest are counted in the totals but not listed.</p>' : ''}
+      ${L.otherHosts.length ? `<p class="muted small">Also in the logs, not counted here: ${L.otherHosts.map(([h, v]) => `${esc(h)} (${n(v)})`).join(', ')}.</p>` : ''}
+      <div class="kpis">
+        <div class="kpi"><div class="kv">${n(L.googlePerDay)}</div><div class="kl">Googlebot requests / day</div></div>
+        <div class="kpi"><div class="kv${L.pagesTotal && L.pagesGoogle / L.pagesTotal < 0.7 ? ' warn-t' : ''}">${pct(L.pagesGoogle, L.pagesTotal)}</div><div class="kl">Indexable pages Googlebot visited (${n(L.pagesGoogle)} of ${n(L.pagesTotal)})</div></div>
+        <div class="kpi"><div class="kv">${pct(L.pagesAi, L.pagesTotal)}</div><div class="kl">Pages visited by AI bots</div></div>
+        <div class="kpi"><div class="kv${L.wastePct >= 20 ? ' bad-t' : L.wastePct >= 10 ? ' warn-t' : ' good-t'}">${L.wastePct}%</div><div class="kl">Crawl waste</div></div>
+        <div class="kpi"><div class="kv${L.logOnlyCount ? ' warn-t' : ''}">${n(L.logOnlyCount)}</div><div class="kl">URLs not found by the crawl</div></div>
+        <div class="kpi"><div class="kv${L.fakeHits ? ' bad-t' : ''}">${n(L.fakeHits)}</div><div class="kl">Requests from fake bots</div></div>
+      </div>
+      ${S.rows.length ? '' : '<p class="warn-t small">No crawl is open: crawl the site to match these visits to its pages.</p>'}
+      </div>
+      <div class="card"><h4>Bot requests per day</h4>${chart}</div>
+      <div class="card"><h4>Bots <small>${n(L.botHits)} bot requests · ${n(L.humanHits)} other requests</small></h4>
+      <table class="seg-t"><thead><tr><th>Bot</th><th>Owner</th><th>Requests</th><th>URLs</th><th>2xx</th><th>3xx</th><th>4xx</th><th>5xx</th><th>Verified</th><th>Fake</th><th>Not checked</th></tr></thead><tbody>${bots
+        .map(b => {
+          const s = statusSum(b.statuses);
+          return `<tr><td><b>${esc(b.name)}</b>${b.ai ? ' <span class="pill">AI</span>' : ''}</td><td>${esc(b.family)}</td><td>${n(b.hits)}</td><td>${n(b.urls)}</td><td>${n(s['2xx'])}</td><td${s['3xx'] / b.hits > 0.1 ? ' class="warnc"' : ''}>${n(s['3xx'])}</td><td${s['4xx'] / b.hits > 0.05 ? ' class="warnc"' : ''}>${n(s['4xx'])}</td><td${s['5xx'] ? ' class="warnc"' : ''}>${n(s['5xx'])}</td><td>${b.verifiable ? n(b.verified) : '<span class="muted small">no IP list</span>'}</td><td${b.fake ? ' class="warnc"' : ''}>${b.verifiable ? n(b.fake) : ''}</td><td>${b.verifiable ? n(b.unknown) : n(b.hits)}</td></tr>`;
+        })
+        .join('')}</tbody></table>
+      <p class="muted small">Verified: the IP belongs to the company (from its published IP list or a DNS check). Anthropic and some others publish no IP list, so their visits cannot be checked.</p></div>
+      <div class="card"><h4>Where bot requests go <small>crawl budget</small></h4>
+      <table class="seg-t"><tbody>${catRows
+        .map(
+          ([l, v, cls]) =>
+            `<tr><td>${l}</td><td>${n(v)}</td><td>${pct(v, catTotal)}</td><td style="width:45%"><span class="tbar ${cls}"><i style="width:${catTotal ? (v / catTotal) * 100 : 0}%"></i></span></td></tr>`,
+        )
+        .join('')}</tbody></table></div>
+      <div class="card"><h4>Crawl waste <small>${n(L.waste.length)} URLs</small></h4>
+      ${
+        L.waste.length
+          ? `<table class="seg-t"><thead><tr><th>URL</th><th>Bot requests</th><th>Googlebot</th><th>Status</th><th>Why it is waste</th></tr></thead><tbody>${L.waste
+              .slice(0, 60)
+              .map(
+                w =>
+                  `<tr><td class="u">${link(w.url, w.id)}</td><td>${n(w.hits)}</td><td>${n(w.google)}</td><td>${w.status || ''}</td><td>${esc({ redirect: 'Redirect', clientError: 'Error (4xx)', serverError: 'Server error (5xx)', nonIndexable: 'Not indexable' + (w.reason ? ': ' + w.reason : ''), parameters: 'Parameter URL not in the crawl' }[w.why] || w.why)}</td></tr>`,
+              )
+              .join('')}</tbody></table>`
+          : '<p class="muted">Bots only request indexable pages and files. No waste.</p>'
+      }</div>
+      <div class="card"><h4>Not found by the crawl <small>${n(L.logOnlyCount)} URLs that answer 200 to bots</small></h4>
+      <p class="muted small">Orphan pages, old URLs or sections without internal links. Link to the ones that matter; redirect or remove the rest.</p>
+      ${
+        L.logOnly.length
+          ? `<table class="seg-t"><thead><tr><th>URL</th><th>Bot requests</th><th>Googlebot</th><th>Last visit</th></tr></thead><tbody>${L.logOnly
+              .slice(0, 60)
+              .map(
+                u => `<tr><td class="u">${link(u.url, null)}</td><td>${n(u.hits)}</td><td>${n(u.google)}</td><td>${esc(u.last)}</td></tr>`,
+              )
+              .join('')}</tbody></table>`
+          : `<p class="muted">${S.rows.length ? 'Every URL bots visit was found by the crawl.' : 'Crawl the site to compare.'}</p>`
+      }</div>
+      ${
+        L.googleErrors.length
+          ? `<div class="card"><h4>Errors Googlebot gets <small>${n(L.googleErrors.length)} URLs</small></h4><table class="seg-t"><thead><tr><th>URL</th><th>Googlebot requests</th><th>Status</th></tr></thead><tbody>${L.googleErrors
+              .slice(0, 60)
+              .map(u => `<tr><td class="u">${link(u.url, u.id)}</td><td>${n(u.google)}</td><td>${u.status}</td></tr>`)
+              .join('')}</tbody></table></div>`
+          : ''
+      }
+      ${
+        L.fakeIps.length
+          ? `<div class="card"><h4>Fake bots <small>${n(L.fakeIps.length)} IPs</small></h4><p class="muted small">These IPs call themselves a search or AI bot but are not that company’s. Block or rate-limit them; never whitelist bots by user agent alone.</p><table class="seg-t"><thead><tr><th>IP</th><th>Pretends to be</th><th>Requests</th></tr></thead><tbody>${L.fakeIps
+              .slice(0, 60)
+              .map(f => `<tr><td class="mono">${esc(f.ip)}</td><td>${esc(f.bot)}</td><td>${n(f.hits)}</td></tr>`)
+              .join('')}</tbody></table></div>`
+          : ''
+      }
+      <div class="card"><h4>Files</h4><table class="seg-t"><thead><tr><th>File</th><th>Format</th><th>Lines</th><th>Bot requests</th></tr></thead><tbody>${L.files
+        .map(
+          f =>
+            `<tr><td>${esc(f.name)}</td><td${f.format === 'not recognised' ? ' class="warnc"' : ''}>${esc(f.format)}</td><td>${n(f.lines)}</td><td>${n(f.botHits)}</td></tr>`,
+        )
+        .join('')}</tbody></table></div>
+    </div>`;
+    el.querySelector('#lgImport').onclick = () => App.importLogs();
+    el.querySelector('#lgReverify').onclick = () => App.importLogs('reverify');
+    el.querySelector('#lgClear').onclick = () => cs.logsClear();
+    el.querySelectorAll('[data-rid]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        Explorer.open(Number(a.dataset.rid));
+      }),
+    );
+    el.querySelectorAll('[data-ext]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        cs.openExternal(a.dataset.ext);
+      }),
+    );
+  },
+
+  compare(el, S) {
+    const C = Compare.state;
+    const saved = Compare.settings();
+    const n = v => (v == null ? '–' : Number(v).toLocaleString());
+    const ids = new Map(S.rows.map(r => [r.url, r.id]));
+    const link = url =>
+      ids.has(url)
+        ? `<a href="#" data-rid="${ids.get(url)}" title="${esc(url)}">${esc(prettyUrl(url))}</a>`
+        : `<span title="${esc(url)}">${esc(prettyUrl(url))}</span> <a href="#" class="muted small" data-ext="${esc(url)}">↗</a>`;
+    const setup = `<div class="card cmp-setup">
+      <h3>Compare this crawl</h3>
+      <p class="muted">See what changed since an earlier crawl (regressions after a release), or compare two sites, such as staging against production. The other crawl is the reference (“before”); the crawl open now is “after”.</p>
+      <div class="cmp-row">
+        <button class="btn" id="cmpFile">Compare with a saved crawl…</button>
+        <span class="muted">or crawl another site:</span>
+        <input id="cmpUrl" placeholder="https://www.example.com/" value="${esc(saved.url || '')}" spellcheck="false">
+        <button class="btn primary" id="cmpCrawl">${C.running ? 'Stop' : 'Crawl & compare'}</button>
+      </div>
+      ${C.running ? `<p class="muted small" id="cmpProg">Crawling ${esc(C.running)}…</p>` : ''}
+      <details ${saved.map ? 'open' : ''}><summary>URL mapping (for comparing two sites)</summary>
+        <p class="muted small">One rule per line: <code>from =&gt; to</code>, mapping the reference crawl’s URLs to this crawl’s. Use a URL prefix, or a regular expression between slashes. With no rules, the reference site’s address is swapped for this one’s, so <code>https://www.example.com/a</code> is matched with <code>https://staging.example.com/a</code>.</p>
+        <textarea id="cmpMap" rows="3" spellcheck="false" placeholder="https://www.example.com/blog/ => https://staging.example.com/news/&#10;/\\/p\\/(\\d+)$/ => https://staging.example.com/product/$1">${esc(saved.map || '')}</textarea></details>
+      <details><summary>Alert rules</summary>
+        <p class="muted small">A check fails when its rule is true. One per line: metric, operator, number. Also <code>issue:&lt;id&gt; &gt; N</code> (pages with an issue) and <code>new:&lt;id&gt; &gt; N</code> (increase). Scheduled crawls and the command line use the same rules.</p>
+        <textarea id="cmpRules" rows="8" spellcheck="false">${esc(saved.rules != null ? saved.rules : Compare.defaults.rules || '')}</textarea>
+        <p class="muted small">Metrics: ${(Compare.defaults.metrics || []).map(m => `<code title="${esc(m.label)}">${m.key}</code>`).join(' ')}</p></details>
+      <div class="cmp-row">${C.result ? '<button class="btn" id="cmpRerun">Apply mapping and rules</button><button class="btn" id="cmpReport">Save HTML report…</button>' : ''}<button class="btn" id="cmpSnap" title="A small file with this crawl’s results, for later comparisons and for the command line’s --baseline">Save as baseline…</button></div>
+    </div>`;
+    let out = setup;
+    const R = C.result;
+    if (R && R.error) out += `<div class="card"><p class="bad-t">${esc(R.error)}</p></div>`;
+    else if (R) {
+      const { cmp, verdict } = R;
+      const failed = verdict.failed;
+      out += `<div class="card"><h3>${cmp.mapping.crossSite ? 'Site comparison' : 'Crawl comparison'}</h3>
+        <p class="muted small">Before: ${cmp.a.label && cmp.a.label !== cmp.a.startUrl ? esc(cmp.a.label) + ' · ' : ''}${esc(cmp.a.startUrl)} · ${new Date(cmp.a.at).toLocaleString()}<br>After: this crawl · ${esc(cmp.b.startUrl)}</p>
+        ${cmp.mapping.errors.length ? `<p class="bad-t small">${cmp.mapping.errors.map(esc).join('<br>')}</p>` : ''}
+        ${verdict.errors.length ? `<p class="bad-t small">${verdict.errors.map(esc).join('<br>')}</p>` : ''}
+        ${verdict.results.length ? `<div class="cmp-banner ${failed.length ? 'bad-t' : 'good-t'}">${failed.length ? `${failed.length} check${failed.length === 1 ? '' : 's'} failed` : 'All checks passed'}</div>` : ''}
+        <div class="cmp-grid"><table class="seg-t"><thead><tr><th>Summary</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${cmp.metrics
+          .map(
+            m =>
+              `<tr><td>${esc(m.label)}</td><td>${n(m.a)}</td><td>${n(m.b)}</td><td class="${m.delta ? 'strong' : 'muted'}">${m.delta > 0 ? '+' : ''}${n(m.delta)}</td></tr>`,
+          )
+          .join('')}</tbody></table>
+        <table class="seg-t"><thead><tr><th>Check</th><th>Value</th><th></th></tr></thead><tbody>${verdict.results
+          .map(
+            r =>
+              `<tr><td title="${esc(r.text)}">${esc(r.label)} <code class="muted small">${esc(r.op + ' ' + r.value)}</code></td><td>${r.skipped ? '–' : n(r.actual)}</td><td>${r.skipped ? '<span class="muted small">needs an earlier crawl</span>' : r.failed ? '<b class="bad-t">Failed</b>' : '<span class="good-t">Passed</span>'}</td></tr>`,
+          )
+          .join('')}</tbody></table></div></div>`;
+      const changed = cmp.issues.filter(i => i.change !== 'same');
+      out += `<div class="card"><h3>Issues that changed <span class="muted">${changed.length}</span></h3>${
+        changed.length
+          ? `<table class="seg-t"><thead><tr><th>Issue</th><th>Priority</th><th>Before</th><th>After</th><th>Change</th></tr></thead><tbody>${changed
+              .map(
+                i =>
+                  `<tr><td><a href="#" data-issue="${esc(i.id)}">${esc(i.name)}</a></td><td>${esc(i.priority)}</td><td>${n(i.before)}</td><td>${n(i.after)}</td><td class="${i.change === 'new' || i.change === 'worse' ? 'bad-t' : 'good-t'}">${esc(i.change)}</td></tr>`,
+              )
+              .join('')}</tbody></table>`
+          : '<p class="muted">No issue got better or worse.</p>'
+      }</div>`;
+      const sections = Compare.SECTIONS.filter(([k]) => cmp.counts[k]);
+      out += `<div class="card"><h3>Page changes</h3>${
+        sections.length
+          ? sections
+              .map(([k, label, cols]) => {
+                const list = cmp.pages[k];
+                const rows = list
+                  .map(p =>
+                    cols
+                      ? `<tr><td>${link(p.url)}${p.from ? `<div class="muted small">was ${esc(p.from)}</div>` : ''}</td><td class="cmp-v">${esc(p.before)}</td><td class="cmp-v">${esc(p.after)}</td></tr>`
+                      : `<tr><td>${k === 'removed' ? `<span title="${esc(p.url)}">${esc(prettyUrl(p.url))}</span> <a href="#" class="muted small" data-ext="${esc(p.mappedTo || p.url)}">↗</a>${p.mappedTo ? `<div class="muted small">expected at ${esc(p.mappedTo)}</div>` : ''}` : link(p.url)}</td><td>${esc(p.status)}</td><td class="cmp-v">${esc(p.title)}</td></tr>`,
+                  )
+                  .join('');
+                return `<details class="cmp-sec"><summary><b>${esc(label)}</b> <span class="muted">${n(cmp.counts[k])}</span></summary><table class="seg-t"><thead><tr><th>URL</th><th>${cols ? esc(cols[0]) : 'Status'}</th><th>${cols ? esc(cols[1]) : 'Title'}</th></tr></thead><tbody>${rows}</tbody></table>${cmp.counts[k] > list.length ? `<p class="muted small">Showing ${n(list.length)} of ${n(cmp.counts[k])}. The HTML report has the same list.</p>` : ''}</details>`;
+              })
+              .join('')
+          : '<p class="muted">No page-level changes.</p>'
+      }</div>`;
+    } else if (!S.rows.length) out += '<div class="card"><p class="muted">Crawl or open a site first, then compare it here.</p></div>';
+    el.innerHTML = `<div class="dash cmp">${out}</div>`;
+    const q = s => el.querySelector(s);
+    const opts = () => {
+      const o = { url: q('#cmpUrl').value.trim(), mapRules: q('#cmpMap').value, rules: q('#cmpRules').value };
+      Compare.save({ url: o.url, map: o.mapRules, rules: o.rules });
+      return o;
+    };
+    ['#cmpUrl', '#cmpMap', '#cmpRules'].forEach(s => q(s).addEventListener('input', opts));
+    q('#cmpFile').onclick = () => Compare.run('file', opts());
+    q('#cmpCrawl').onclick = () => (C.running ? cs.compareCancel() : Compare.run('crawl', opts()));
+    q('#cmpSnap').onclick = () =>
+      cs
+        .compareSaveSnapshot()
+        .then(r => r && (r.ok ? App.toast('Baseline saved: ' + r.path, 'good') : r.error && App.toast(r.error, 'bad')));
+    if (q('#cmpRerun')) q('#cmpRerun').onclick = () => Compare.run('rerun', opts());
+    if (q('#cmpReport')) q('#cmpReport').onclick = () => cs.compareReport();
+    el.querySelectorAll('[data-issue]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        App.openIssue && App.openIssue(a.dataset.issue);
+      }),
+    );
+    el.querySelectorAll('[data-rid]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        Explorer.open(Number(a.dataset.rid));
+      }),
+    );
+    el.querySelectorAll('[data-ext]').forEach(a =>
+      a.addEventListener('click', e => {
+        e.preventDefault();
+        cs.openExternal(a.dataset.ext);
+      }),
+    );
+  },
+
+  segments(el, S) {
+    const list = Segments.summarize(S.rows, segOf).filter(s => s.name !== 'External');
+    if (!list.length) {
+      el.innerHTML =
+        '<div class="dash"><div class="hero"><h2>Segments</h2><p>Sections of the site appear here as pages are crawled.</p></div></div>';
+      return;
+    }
+    const custom = !!(S.cfg.segmentsText || '').trim();
+    const n = v => (v == null ? '–' : Number(v).toLocaleString());
+    const max = Math.max(...list.map(s => s.pages));
+    const bad = (v, lim) => (v >= lim ? ' class="warnc"' : '');
+    const hasGsc = list.some(s => s.impressions);
+    el.innerHTML = `<div class="dash"><div class="card"><h4>Site sections <small>${custom ? 'from your segment rules' : 'grouped by folder · set your own in Configuration › Segments'}</small></h4>
+      <p class="muted small">Click a segment to see only its URLs in every tab. The list next to the filter does the same.</p>
+      <table class="seg-t"><thead><tr><th>Segment</th><th>Pages</th><th>Indexable</th><th>Errors</th><th>Pages with issues</th><th>Issues / page</th><th>Avg words</th><th>Avg response</th><th>Avg inlinks</th><th>Avg Link Score</th>${hasGsc ? '<th>GSC clicks</th><th>Impressions</th>' : ''}<th>Avg GEO</th></tr></thead><tbody>${list
+        .map(
+          s =>
+            `<tr data-seg="${esc(s.name)}" class="${S.segment === s.name ? 'active' : ''}"><td><b>${esc(s.name)}</b><span class="tbar"><i style="width:${(s.pages / max) * 100}%"></i></span></td><td>${n(s.pages)}</td><td${s.indexablePct < 50 ? ' class="warnc"' : ''}>${s.indexablePct}%</td><td${bad(s.errors, 1)}>${n(s.errors)}</td><td>${n(s.withIssues)}</td><td>${s.issuesPerPage}</td><td${s.avgWords < 200 ? ' class="warnc"' : ''}>${n(s.avgWords)}</td><td${bad(s.avgResponse || 0, 1000)}>${s.avgResponse == null ? '–' : n(s.avgResponse) + ' ms'}</td><td${s.avgInlinks < 2 ? ' class="warnc"' : ''}>${s.avgInlinks}</td><td>${s.avgLinkScore}</td>${hasGsc ? `<td>${n(s.clicks)}</td><td>${n(s.impressions)}</td>` : ''}<td>${s.avgGeo == null ? '–' : `<span class="score ${scoreClass(s.avgGeo)}">${s.avgGeo}</span>`}</td></tr>`,
+        )
+        .join(
+          '',
+        )}</tbody></table>${S.segment ? `<p><button class="btn small" id="segClear">Show all segments</button></p>` : ''}</div></div>`;
+    el.querySelectorAll('[data-seg]').forEach(tr =>
+      tr.addEventListener('click', () => {
+        App.setSegment(tr.dataset.seg);
+        App.setTab('internal');
+      }),
+    );
+    const c = el.querySelector('#segClear');
+    if (c) c.onclick = () => App.setSegment('');
   },
 
   async graph(el, S) {
@@ -473,7 +845,7 @@ function check(ok, label, detail) {
   return `<div class="chk"><span class="${ok ? 'good-t' : 'bad-t'}">${ok ? '✓' : '✗'}</span><span>${esc(label)}</span><span class="muted">${esc(detail || '')}</span></div>`;
 }
 function pageList(list) {
-  return `<table class="tbl"><thead><tr><th>URL</th><th class="r">GEO</th><th class="r">AEO</th><th class="r">AIO</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-rid="${p.id}"><td class="u">${esc(p.url)}</td><td class="r"><span class="score ${scoreClass(p.geo)}">${p.geo}</span></td><td class="r"><span class="score ${scoreClass(p.aeo)}">${p.aeo}</span></td><td class="r"><span class="score ${scoreClass(p.aio)}">${p.aio}</span></td></tr>`).join('')}</tbody></table>`;
+  return `<table class="tbl"><thead><tr><th>URL</th><th class="r">GEO</th><th class="r">AEO</th><th class="r">AIO</th></tr></thead><tbody>${list.map(p => `<tr class="click" data-rid="${p.id}"><td class="u">${lnkDrill(p.url, p.url)}</td><td class="r"><span class="score ${scoreClass(p.geo)}">${p.geo}</span></td><td class="r"><span class="score ${scoreClass(p.aeo)}">${p.aeo}</span></td><td class="r"><span class="score ${scoreClass(p.aio)}">${p.aio}</span></td></tr>`).join('')}</tbody></table>`;
 }
 
 function siteFilesCard(S) {
@@ -498,7 +870,7 @@ function siteFilesCard(S) {
         .slice(0, 4)
         .map(
           s =>
-            `<a data-url="${esc(s.url)}" class="u">${esc(s.url)}</a>${s.error ? ` <span class="bad-t">${esc(s.error)}</span>` : ` <span class="muted">${s.type === 'index' ? 'index · ' + s.urlCount + ' sitemaps' : s.urlCount + ' URLs'}</span>`}`,
+            `${lnk(s.url, s.url)}${s.error ? ` <span class="bad-t">${esc(s.error)}</span>` : ` <span class="muted">${s.type === 'index' ? 'index · ' + s.urlCount + ' sitemaps' : s.urlCount + ' URLs'}</span>`}`,
         )
         .join(
           '<br>',

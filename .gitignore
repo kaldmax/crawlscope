@@ -4,3 +4,6 @@ screenshots/
 dist/
 .DS_Store
 .impeccable/hook.cache.json
+server.json
+update-private.pem
+*.pem.bak

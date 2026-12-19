@@ -1,9 +1,12 @@
 'use strict';
 const { csvEscape, htmlEscape: h } = require('./utils');
 const { renderMarkdown } = require('./markdown');
+const { ymylReport } = require('./ymyl');
+const { buildXlsx } = require('./xlsx');
 
 const ALL_COLUMNS = [
   ['url', 'Address'],
+  ['segment', 'Segment'],
   ['kind', 'Content Kind'],
   ['contentType', 'Content Type'],
   ['status', 'Status Code'],
@@ -66,6 +69,17 @@ const ALL_COLUMNS = [
   ['ai.geo', 'GEO Score'],
   ['ai.aeo', 'AEO Score'],
   ['ai.aio', 'AIO Score'],
+  ['productPrice', 'Price'],
+  ['productCurrency', 'Currency'],
+  ['productSku', 'SKU'],
+  ['productAvailability', 'Availability'],
+  ['pageType', 'Page Type'],
+  ['ymylLevel', 'YMYL Impact'],
+  ['ymylCategory', 'YMYL Topic'],
+  ['ymylScore', 'YMYL Rating'],
+  ['backlinks', 'Backlinks'],
+  ['refDomains', 'Linking Domains'],
+  ['bingClicks', 'Bing Clicks'],
   ['issues', 'Issues'],
 ];
 
@@ -75,6 +89,63 @@ function get(r, key) {
     return r[a] ? r[a][b] : '';
   }
   return r[key];
+}
+
+/** Cell value for Excel: arrays joined, objects summarised, numbers kept as numbers. */
+function cell(v) {
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(x => (typeof x === 'object' && x ? x.text || x.url || JSON.stringify(x) : x)).join(' | ');
+  if (typeof v === 'object') return JSON.stringify(v);
+  return v;
+}
+
+/** Excel workbook: all URLs, issues, the URLs behind each issue, and all links. */
+/** The crawl as sheets ({ name, rows, widths }): All URLs, Issues, Issue URLs and, optionally, Links. */
+function crawlSheets(records, issues, links, maxLinks = 500000) {
+  const done = records.filter(r => r.state === 'done');
+  const sheets = [
+    {
+      name: 'All URLs',
+      rows: [ALL_COLUMNS.map(c => c[1]), ...done.map(r => ALL_COLUMNS.map(c => cell(get(r, c[0]))))],
+      widths: ALL_COLUMNS.map((c, i) => (i === 0 ? 60 : 16)),
+    },
+    {
+      name: 'Issues',
+      rows: [
+        ['Issue', 'Category', 'Type', 'Priority', 'URLs', '% of pages', 'Description', 'How to fix'],
+        ...issues.map(i => [i.name, i.cat, i.type, i.priority, i.count, i.pct, i.desc, i.fix]),
+      ],
+      widths: [40, 18, 10, 10, 8, 10, 60, 60],
+    },
+    {
+      name: 'Issue URLs',
+      rows: [
+        ['Issue', 'Priority', 'Address'],
+        ...issues.flatMap(i => i.urls.map(id => [i.name, i.priority, records[id] ? records[id].url : ''])),
+      ],
+      widths: [40, 10, 80],
+    },
+  ];
+  if (links) {
+    const rows = [];
+    for (const l of links) {
+      const f = records[l.from],
+        t = records[l.to];
+      if (!f || !t) continue;
+      rows.push([l.type, f.url, t.url, l.anchor || '', l.alt || '', !l.nofollow, t.status, !!l.inContent]);
+      if (rows.length >= maxLinks) break;
+    }
+    sheets.push({
+      name: 'Links',
+      rows: [['Type', 'Source', 'Destination', 'Anchor', 'Alt Text', 'Follow', 'Status Code', 'In Content'], ...rows],
+      widths: [10, 60, 60, 30, 20, 8, 10, 10],
+    });
+  }
+  return sheets;
+}
+
+function crawlToXlsx(records, issues, links) {
+  return buildXlsx(crawlSheets(records, issues, links));
 }
 
 function recordsToCsv(records, columns = ALL_COLUMNS) {
@@ -102,18 +173,56 @@ function linksToCsv(links, records) {
   return '﻿' + lines.join('\r\n');
 }
 
+/**
+ * XML sitemap of the indexable pages. Options: lastmod, priority (by depth), changefreq
+ * ('auto' guesses from depth and page type, or a fixed value), images (adds image:image entries),
+ * include / exclude (regex, one per line).
+ */
 function buildSitemapXml(records, opts = {}) {
+  const rx = v =>
+    String(v || '')
+      .split('\n')
+      .map(x => x.trim())
+      .filter(Boolean)
+      .map(x => {
+        try {
+          return new RegExp(x, 'i');
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  const inc = rx(opts.include);
+  const exc = rx(opts.exclude);
   const pages = records
     .filter(r => r.internal && r.kind === 'html' && r.status === 200 && r.indexable)
+    .filter(r => (!inc.length || inc.some(re => re.test(r.url))) && !exc.some(re => re.test(r.url)))
     .sort((a, b) => (a.depth || 0) - (b.depth || 0) || a.url.localeCompare(b.url));
-  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;').replace(/"/g, '&quot;');
-  let out = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';
+  const esc = s =>
+    String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;').replace(/"/g, '&quot;');
+  const FREQ = ['always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never'];
+  const freqOf = p => {
+    if (FREQ.includes(opts.changefreq)) return opts.changefreq;
+    if (opts.changefreq !== 'auto') return '';
+    if (!p.depth) return 'daily';
+    if (/^(news|listing)$/.test(p.pageType)) return 'daily';
+    if (/^(policy|about)$/.test(p.pageType)) return 'yearly';
+    return p.depth <= 1 ? 'weekly' : 'monthly';
+  };
+  const img = !!opts.images;
+  let out = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${img ? ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"' : ''}>\n`;
   for (const p of pages.slice(0, 50000)) {
     out += `  <url>\n    <loc>${esc(p.url)}</loc>\n`;
     const lm = p.dateModified || p.lastModified;
     const t = lm ? Date.parse(lm) : NaN;
     if (opts.lastmod !== false && !isNaN(t)) out += `    <lastmod>${new Date(t).toISOString().slice(0, 10)}</lastmod>\n`;
+    const f = freqOf(p);
+    if (f) out += `    <changefreq>${f}</changefreq>\n`;
     if (opts.priority) out += `    <priority>${Math.max(0.1, 1 - (p.depth || 0) * 0.2).toFixed(1)}</priority>\n`;
+    if (img)
+      [...new Set((p.images || []).map(i => i.url).filter(u => /^https?:\/\//.test(u) && !/\.svg(\?|$)/i.test(u)))]
+        .slice(0, 1000)
+        .forEach(u => (out += `    <image:image><image:loc>${esc(u)}</image:loc></image:image>\n`));
     out += '  </url>\n';
   }
   return out + '</urlset>\n';
@@ -231,6 +340,72 @@ const VCLS = {
   risk: 'bad',
 };
 const vtag = v => `<span class="st ${VCLS[v] || ''}">${h(VERD[v] || v)}</span>`;
+/** Content & YMYL: which pages are "Your Money or Your Life", how they rate, and what to fix on the weakest ones. */
+/** Report section comparing the site's URL segments (only when there are at least two). */
+function segmentsSection(records) {
+  const { summarize } = require('./segments');
+  const seg = new Map(records.map(r => [r.url, r.segment || 'Other']));
+  const rows = summarize(records, u => seg.get(u) || 'Other').filter(s => s.name !== 'External');
+  if (rows.length < 2) return '';
+  const fmt = v => (v == null ? '–' : Number(v).toLocaleString('en'));
+  return `<h2 class="pb">Site sections (segments)</h2>
+<p class="muted">Pages grouped by URL segment. Compare indexability, errors, issues and depth of content between sections.</p>
+<table><thead><tr><th>Segment</th><th class="num">Pages</th><th class="num">Indexable</th><th class="num">Errors</th><th class="num">Pages with issues</th><th class="num">Issues / page</th><th class="num">Avg words</th><th class="num">Avg response (ms)</th><th class="num">Avg Link Score</th><th class="num">GSC clicks</th></tr></thead><tbody>${rows
+    .slice(0, 40)
+    .map(
+      s =>
+        `<tr><td>${h(s.name)}</td><td class="num">${fmt(s.pages)}</td><td class="num">${s.indexablePct}%</td><td class="num">${fmt(s.errors)}</td><td class="num">${fmt(s.withIssues)}</td><td class="num">${s.issuesPerPage}</td><td class="num">${fmt(s.avgWords)}</td><td class="num">${fmt(s.avgResponse)}</td><td class="num">${s.avgLinkScore}</td><td class="num">${fmt(s.clicks)}</td></tr>`,
+    )
+    .join('')}</tbody></table>`;
+}
+
+function ymylSection(site, records, result, maxPages = 15) {
+  const pages = records.filter(r => r.internal && r.kind === 'html' && r.status === 200 && r.pageType);
+  const ym = pages.filter(r => r.ymylLevel && r.ymylLevel !== 'none');
+  if (!ym.length) return '';
+  const CAT = {
+    health: 'Health & medical',
+    finance: 'Money & finance',
+    legal: 'Legal',
+    safety: 'Safety',
+    news: 'News & civics',
+    shopping: 'Shopping & payments',
+  };
+  const LV = { high: 'High', medium: 'Medium', low: 'Low' };
+  const ai = (site.aiInsights && site.aiInsights.trust) || {};
+  const rated = ym.filter(r => r.ymylScore != null);
+  const avg = rated.length ? Math.round(rated.reduce((a, r) => a + r.ymylScore, 0) / rated.length) : 0;
+  const byCat = Object.entries(ym.reduce((m, r) => ((m[r.ymylCategory] = (m[r.ymylCategory] || 0) + 1), m), {})).sort(
+    (a, b) => b[1] - a[1],
+  );
+  const lv = { high: 3, medium: 2, low: 1 };
+  const worst = ym
+    .slice()
+    .sort((a, b) => lv[b.ymylLevel] - lv[a.ymylLevel] || (a.ymylScore ?? 100) - (b.ymylScore ?? 100))
+    .slice(0, maxPages);
+  const issues = (result.issues || []).filter(i => i.cat === 'YMYL');
+  const rows = worst
+    .map(r => {
+      const rep = ymylReport(r);
+      const a = ai[r.id] && !ai[r.id].error && ai[r.id].ymyl;
+      const recs = (a && a.recommendations.length ? a.recommendations : rep.recommendations).slice(0, 4);
+      return `<tr><td class="url">${h(r.title || '')}<div>${h(du(r.url))}</div><div class="muted">${h(CAT[r.ymylCategory] || '')} · ${LV[r.ymylLevel]} impact</div></td>
+        <td class="num" style="color:${scoreColor(rep.score)}"><b>${rep.score}</b><div class="muted">${h(rep.label)}</div>${a && a.rating != null ? `<div class="muted">AI ${a.rating}</div>` : ''}</td>
+        <td>${recs.map(x => `<div class="fix"><span class="pri ${x.priority}">${x.priority}</span> ${h(x.fix)}</div>`).join('')}</td></tr>`;
+    })
+    .join('');
+  return `<h2 class="pb">Content &amp; YMYL (Your Money or Your Life)</h2>
+  <p class="muted">Pages where wrong information could harm a reader’s health, money, legal rights or safety are held to a higher standard by search engines. Each page is rated 0–100 against that standard: author and expertise, expert review, sources, freshness, safe claims and disclaimers.</p>
+  <div class="grid2"><table><tbody>
+    <tr><td>Pages analysed</td><td class="num">${pages.length}</td></tr>
+    <tr><td>YMYL pages (high / medium / low impact)</td><td class="num">${ym.length} (${ym.filter(r => r.ymylLevel === 'high').length} / ${ym.filter(r => r.ymylLevel === 'medium').length} / ${ym.filter(r => r.ymylLevel === 'low').length})</td></tr>
+    <tr><td>Average YMYL rating</td><td class="num" style="color:${scoreColor(avg)}"><b>${avg}</b></td></tr>
+    <tr><td>Rated below 50</td><td class="num">${rated.filter(r => r.ymylScore < 50).length}</td></tr></tbody></table>
+    <table><tbody>${byCat.map(([c, n]) => `<tr><td>${h(CAT[c] || c)}</td><td class="num">${n}</td></tr>`).join('')}</tbody></table></div>
+  ${issues.length ? `<table><thead><tr><th>Priority</th><th>YMYL issue</th><th>URLs</th></tr></thead><tbody>${issues.map(i => `<tr><td><span class="pri ${i.priority}">${i.priority}</span></td><td><b>${h(i.name)}</b><div class="fix">Fix: ${h(i.fix)}</div></td><td class="num">${i.count}</td></tr>`).join('')}</tbody></table>` : ''}
+  <h3>Pages to fix first</h3><table><thead><tr><th>Page</th><th>Rating</th><th>Recommendations</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
 function trustSection(site, records, result, maxPages = 20) {
   const pages = records.filter(r => r.internal && r.kind === 'html' && r.status === 200 && r.trust);
   const issues = (result.issues || []).filter(i => i.cat === 'Trust & Legal');
@@ -439,6 +614,8 @@ ${aiMetaSection(site)}
 
 ${aiReviewsSection(site, opts.maxReviewPages || 30)}
 ${trustSection(site, records, result, opts.maxReviewPages || 20)}
+${ymylSection(site, records, result, opts.maxReviewPages || 15)}
+${segmentsSection(records)}
 
 <h2 class="pb">Affected URLs by issue</h2>${issueDetails}
 
@@ -448,4 +625,4 @@ ${trustSection(site, records, result, opts.maxReviewPages || 20)}
 </div></body></html>`;
 }
 
-module.exports = { recordsToCsv, issuesToCsv, linksToCsv, buildSitemapXml, buildHtmlReport, ALL_COLUMNS };
+module.exports = { recordsToCsv, issuesToCsv, linksToCsv, crawlToXlsx, crawlSheets, buildSitemapXml, buildHtmlReport, ALL_COLUMNS };

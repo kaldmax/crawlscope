@@ -17,7 +17,8 @@ const AIS = {
   pageCache: {},
   error: null,
 };
-const PROVIDER_ORDER = ['claude', 'codex', 'ollama'];
+const PROVIDER_ORDER = ['claude', 'codex', 'anthropic', 'openai', 'gemini', 'mistral', 'perplexity', 'ollama'];
+const API_PROVIDERS = ['anthropic', 'openai', 'gemini', 'mistral', 'perplexity'];
 const TASKS = {
   summary: {
     label: 'Executive summary & action plan',
@@ -81,7 +82,7 @@ const AIUI = {
     const on = AIUI.ready();
     b.querySelector('.pdot').className = 'pdot ' + (on ? 'on' : AIS.providers ? 'off' : 'half');
     b.querySelector('.ai-lbl').textContent = on ? `✦ ${p.name} connected` : AIS.providers ? '✦ Connect AI' : '✦ AI…';
-    b.title = on ? `${p.name}: ${p.detail}. Click to open AI Insights.` : 'Connect Claude or ChatGPT with your subscription (no API key)';
+    b.title = on ? `${p.name}: ${p.detail}. Click to open AI Insights.` : 'Connect an AI in Configuration → Integrations';
   },
   async load() {
     const a = await cs.aiGet();
@@ -111,8 +112,8 @@ const AIUI = {
     if (AIS.busy) return;
     if (!S.rows.length) return App.toast('Crawl a website first', 'bad');
     if (!AIUI.ready()) {
-      setTab('aiinsights');
-      return App.toast(`Connect ${AIUI.name()} first`, 'bad');
+      openConfig('integrations');
+      return App.toast('Connect an AI first', 'bad');
     }
     const gen = AIS.gen;
     AIS.busy = { task, t0: Date.now(), id: extra.id };
@@ -142,36 +143,21 @@ const AIUI = {
     if (task === 'page' && S.detailTab === 'aiassist') renderDetail();
   },
 
+  /** Which AI the features use. Connecting and choosing happen only in Configuration → Integrations. */
+  connectLink(text = 'Connect an AI in Configuration → Integrations →') {
+    return `<a href="#" data-int-open>${text}</a>`;
+  },
   providerCard() {
     const list = AIS.providers;
-    if (!list) return `<div class="card"><h4>AI connection</h4><div class="muted">Checking Claude, ChatGPT and Ollama…</div></div>`;
-    const sel = AIUI.providerId();
+    if (!list) return `<div class="card ai-conn ai-status"><span class="muted">Checking which AI is connected…</span></div>`;
     const p = AIUI.provider() || {};
-    const modelHint = {
-      claude: 'default · or sonnet, opus, haiku',
-      codex: 'default · or a model your ChatGPT plan allows',
-      ollama: (p.models || [])[0] || 'model name',
-    }[sel];
-    let help = '';
-    if (!p.installed) {
-      help =
-        sel === 'ollama'
-          ? `<div class="ai-help"><b>Install Ollama</b> from <a data-url="https://ollama.com/download" href="#">ollama.com/download</a>, open it, then pull a model: <code>ollama pull llama3.1</code>.</div>`
-          : `<div class="ai-help"><b>1. Install ${sel === 'claude' ? 'Claude Code' : 'the Codex CLI'}</b> in Terminal:<div class="cmd"><code>${esc(p.install)}</code><button class="btn small" data-copy="${esc(p.install)}">Copy</button></div><b>2. Sign in</b> with your ${sel === 'claude' ? 'Claude Pro / Max' : 'ChatGPT Plus / Pro'} account: <div class="cmd"><code>${esc(p.login)}</code><button class="btn small" data-copy="${esc(p.login)}">Copy</button></div><b>3.</b> Click <b>Check again</b>.</div>`;
-    } else if (!p.signedIn) {
-      help =
-        sel === 'ollama'
-          ? `<div class="ai-help">Ollama is running but has no models. Run <code>ollama pull llama3.1</code>, then click <b>Check again</b>.</div>`
-          : `<div class="ai-help">Sign in with your ${sel === 'claude' ? 'Claude' : 'ChatGPT'} account — a Terminal window opens and your browser handles the login. No API key needed.<div class="btnrow"><button class="btn primary" data-signin="${sel}">Sign in to ${esc(p.name)}…</button></div></div>`;
-    }
-    return `<div class="card ai-conn"><div class="ai-conn-h"><h4>AI connection</h4><span class="muted small">Uses your own subscription through the official app sign-in — no API keys. Crawl data is sent to the provider you pick.</span><div class="spacer"></div><button class="btn small" data-act="ai-settings">AI settings…</button><button class="btn small" data-act="ai-refresh">${AIS.checking ? 'Checking…' : 'Check again'}</button></div>
-      <div class="provs">${PROVIDER_ORDER.map(id => {
-        const x = list.find(q => q.id === id) || { id };
-        const st = x.signedIn ? 'on' : x.installed ? 'half' : 'off';
-        return `<button class="prov ${id === sel ? 'active' : ''}" data-prov="${id}"><span class="pdot ${st}"></span><span class="pn">${esc(x.name || id)}</span><span class="pv">${esc(x.via || '')}</span><span class="pd">${esc(x.detail || '')}</span></button>`;
-      }).join('')}</div>
-      ${help}
-      ${p.installed && p.signedIn ? `<label class="fl ai-model">Model (optional)${sel === 'ollama' && (p.models || []).length ? `<select data-k="aiModel">${p.models.map(m => `<option ${S.cfg.aiModel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>` : `<input data-k="aiModel" value="${esc(S.cfg.aiModel || '')}" placeholder="${esc(modelHint)}">`}</label>` : ''}</div>`;
+    const ready = AIUI.ready();
+    const model = S.cfg.aiModel || 'default model';
+    return `<div class="card ai-conn ai-status"><span class="pdot ${ready ? 'on' : 'off'}"></span>${
+      ready
+        ? `<span><b>${esc(p.name)}</b> <span class="muted small">${esc(p.via || '')} · ${esc(model)}</span></span><div class="spacer"></div><a href="#" data-int-open class="small">Change in Configuration → Integrations</a>`
+        : `<span>No AI is connected${p.name ? ` (${esc(p.name)} is selected but not connected)` : ''}.</span><div class="spacer"></div><button class="btn small primary" data-int-open>Connect in Configuration → Integrations</button>`
+    }</div>`;
   },
 
   busyBox(task) {
@@ -203,7 +189,7 @@ const AIUI = {
     else if (!canRun) body = '<div class="muted">AI page analysis is available for HTML pages that return 200.</div>';
     else
       body = `<div class="ai-empty"><b>Analyse this page with AI</b><div class="muted">Gets rewritten titles and descriptions, a fix list, the question this page should answer with a ready-to-paste answer paragraph, follow-up questions, E-E-A-T tips and suggested JSON-LD.</div>
-      <button class="btn primary" data-task="page" ${AIUI.ready() ? '' : 'disabled'}>Analyse with ${esc(AIUI.name())}</button>${AIUI.ready() ? '' : ' <a href="#" data-goto="aiinsights">Connect Claude or ChatGPT →</a>'}</div>`;
+      <button class="btn primary" data-task="page" ${AIUI.ready() ? '' : 'disabled'}>Analyse with ${esc(AIUI.name())}</button>${AIUI.ready() ? '' : ' ' + AIUI.connectLink()}</div>`;
     el.innerHTML = `<div class="ai-page"><div id="aiRevBox">${AIUI.reviewBox(r)}</div><h4 class="ai-sec">Rewrite-ready page audit</h4>${body}</div>`;
     if (AIS.reviews[r.id] === undefined)
       cs.reviewGet(r.id).then(x => {
@@ -260,6 +246,7 @@ const AIUI = {
         }),
     );
     el.querySelectorAll('[data-act="ai-refresh"]').forEach(b => (b.onclick = () => AIUI.refreshProviders()));
+    el.querySelectorAll('[data-act="int-open"]').forEach(b => (b.onclick = () => openConfig('integrations')));
     el.querySelectorAll('[data-act="ai-settings"]').forEach(
       b =>
         (b.onclick = () => {
@@ -333,8 +320,8 @@ Object.assign(AIUI, {
   async startReview(ids, redo) {
     if (!S.rows.length) return App.toast('Crawl a website first', 'bad');
     if (!AIUI.ready()) {
-      setTab('aiinsights');
-      return App.toast(`Connect ${AIUI.name()} first`, 'bad');
+      openConfig('integrations');
+      return App.toast('Connect an AI first', 'bad');
     }
     if (ids) {
       AIS.reviews[ids[0]] = undefined;
@@ -457,19 +444,19 @@ Views.aireview = async function (el) {
   el.innerHTML = `<div class="dash">
     <div class="card rv-ctl"><div class="ai-res-h"><h4>✦ AI page review</h4><div class="spacer"></div>${list.length ? '<button class="btn small" data-act="pdf-report">PDF report…</button>' : ''}<button class="btn small" data-act="ai-settings">AI settings…</button></div>
       <p class="muted">${esc(AIUI.ready() ? AIUI.name() : 'The AI')} reviews each page's <b>${inputsText()}</b> — focus: ${(c.aiFocus || []).map(f => AREA_LABEL[f] || f).join(', ') || 'all areas'}. Next run: up to <b>${c.aiReviewMax || 20}</b> ${scopeText}, ${c.aiConcurrency || 2} at a time, written in ${esc(c.aiLanguage || 'English')}.</p>
-      ${running ? AIUI.progressBar() : `<div class="btnrow"><button class="btn primary" data-review="run" ${hasCrawl && AIUI.ready() ? '' : 'disabled'}>Review ${list.length ? 'more ' : ''}pages</button>${list.length ? '<button class="btn" data-review="redo">Review again from scratch</button>' : ''}${!AIUI.ready() ? ' <a href="#" data-goto="aiinsights">Connect Claude or ChatGPT →</a>' : ''}${!hasCrawl ? ' <span class="muted">Crawl a website first.</span>' : ''}</div>`}
+      ${running ? AIUI.progressBar() : `<div class="btnrow"><button class="btn primary" data-review="run" ${hasCrawl && AIUI.ready() ? '' : 'disabled'}>Review ${list.length ? 'more ' : ''}pages</button>${list.length ? '<button class="btn" data-review="redo">Review again from scratch</button>' : ''}${!AIUI.ready() ? ' ' + AIUI.connectLink() : ''}${!hasCrawl ? ' <span class="muted">Crawl a website first.</span>' : ''}</div>`}
     </div>
     ${
       list.length
         ? `<div class="kpis k3"><div class="kpi"><div class="kv ${tcls(avg)}">${avg}</div><div class="kl">Average AI score</div></div><div class="kpi"><div class="kv">${list.length}</div><div class="kl">Pages reviewed</div></div><div class="kpi"><div class="kv bad-t">${list.reduce((a, x) => a + (x.nHigh || 0), 0)}</div><div class="kl">High-priority findings</div></div></div>
     <div class="card"><h4>Reviewed pages <span class="muted small">(lowest score first — click a row for screenshots and findings)</span></h4><table class="tbl rv-t"><thead><tr><th>Page</th><th>AI score</th><th>Visual</th><th>Content</th><th>SEO</th><th>Code</th><th>AI search</th><th>Findings</th><th>Verdict</th></tr></thead><tbody>
-      ${list.map(x => `<tr class="click" data-rid="${x.id}"><td class="u">${esc(x.url)}</td><td><b class="${tcls(x.score)}">${x.score ?? '–'}</b></td>${['visual', 'content', 'seo', 'code', 'aiSearch'].map(k => `<td class="${x.scores[k] == null ? 'muted' : tcls(x.scores[k])}">${x.scores[k] ?? '–'}</td>`).join('')}<td>${x.nFindings}${x.nHigh ? ` <span class="pri high">${x.nHigh} high</span>` : ''}</td><td class="vd">${esc(x.verdict)}</td></tr>`).join('')}
+      ${list.map(x => `<tr class="click" data-rid="${x.id}"><td class="u">${lnkDrill(x.url, x.url)}</td><td><b class="${tcls(x.score)}">${x.score ?? '–'}</b></td>${['visual', 'content', 'seo', 'code', 'aiSearch'].map(k => `<td class="${x.scores[k] == null ? 'muted' : tcls(x.scores[k])}">${x.scores[k] ?? '–'}</td>`).join('')}<td>${x.nFindings}${x.nHigh ? ` <span class="pri high">${x.nHigh} high</span>` : ''}</td><td class="vd">${esc(x.verdict)}</td></tr>`).join('')}
     </tbody></table></div>`
         : hasCrawl && !running
           ? '<div class="card muted">No pages reviewed yet.</div>'
           : ''
     }
-    ${failed.length ? `<div class="card"><h4>Failed (${failed.length})</h4>${failed.map(x => `<div class="small"><span class="u">${esc(x.url)}</span> — <span class="bad-t">${esc(x.error)}</span></div>`).join('')}</div>` : ''}
+    ${failed.length ? `<div class="card"><h4>Failed (${failed.length})</h4>${failed.map(x => `<div class="small">${lnk(x.url, x.url)} — <span class="bad-t">${esc(x.error)}</span></div>`).join('')}</div>` : ''}
   </div>`;
   AIUI.bind(el);
   const pr = el.querySelector('[data-act="pdf-report"]');
@@ -488,7 +475,20 @@ Views.aireview = async function (el) {
 };
 
 function provName(id) {
-  return { claude: 'Claude', codex: 'ChatGPT', ollama: 'Ollama' }[id] || id || '';
+  return (
+    {
+      claude: 'Claude',
+      codex: 'ChatGPT',
+      ollama: 'Ollama',
+      anthropic: 'Claude API',
+      openai: 'OpenAI',
+      gemini: 'Gemini',
+      mistral: 'Mistral',
+      perplexity: 'Perplexity',
+    }[id] ||
+    id ||
+    ''
+  );
 }
 function rerender() {
   const t = S.tab;
@@ -579,9 +579,19 @@ function metaCard() {
   return `<div class="card ai-res"><div class="ai-res-h"><h4>Titles & meta descriptions (${m.rows.length} pages)</h4><span class="muted small">${esc(provName(m.provider))} · ${esc(m.model || '')}</span><div class="spacer"></div><button class="btn small primary" data-act="ai-meta-csv">Export CSV</button></div>
     <table class="tbl meta-t"><thead><tr><th>Page</th><th>Current</th><th>Suggested</th></tr></thead><tbody>${m.rows
       .map(
-        r => `<tr><td class="u click" data-rid="${r.id}">${esc(r.url)}<div class="muted small">${esc(r.problems)}</div></td>
+        r => `<tr><td class="u click" data-rid="${r.id}">${lnkDrill(r.url, r.url)}<div class="muted small">${esc(r.problems)}</div></td>
       <td><div>${esc(r.oldTitle) || '<i class="muted">missing title</i>'}</div><div class="muted small">${esc(r.oldDescription) || '<i>missing description</i>'}</div></td>
       <td><div><b>${esc(r.title)}</b> ${len(r.titleLength, 60, 30)}</div><div class="small">${esc(r.metaDescription)} ${len(r.descLength, 160, 70)}</div></td></tr>`,
       )
       .join('')}</tbody></table></div>`;
 }
+
+// "Connect" links anywhere open Configuration → Integrations (or switch to it when it is already open)
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-int-open]');
+  if (!a) return;
+  e.preventDefault();
+  const nav = document.querySelector('#modal.show nav [data-p="integrations"]');
+  if (nav) nav.click();
+  else openConfig('integrations');
+});

@@ -12,6 +12,8 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const aiApi = require('./ai-api');
+const integrations = require('./integrations');
 
 const HOME = os.homedir();
 const IS_WIN = process.platform === 'win32';
@@ -41,6 +43,11 @@ const INFO = {
     login: 'claude auth login',
   },
   codex: { name: 'ChatGPT', via: 'Codex CLI sign-in (ChatGPT Plus / Pro)', install: 'npm install -g @openai/codex', login: 'codex login' },
+  anthropic: { name: 'Claude API', via: 'Anthropic API key (pay as you go)', api: true },
+  openai: { name: 'OpenAI API', via: 'OpenAI API key', api: true },
+  gemini: { name: 'Google Gemini', via: 'Gemini API key (AI Studio)', api: true },
+  mistral: { name: 'Mistral', via: 'Mistral API key', api: true },
+  perplexity: { name: 'Perplexity', via: 'Perplexity API key (answers with web search)', api: true },
   ollama: {
     name: 'Ollama (local)',
     via: 'Free local models, no account',
@@ -159,6 +166,11 @@ async function ollamaTags() {
 async function detect(id) {
   const base = { id, ...INFO[id], installed: false, signedIn: false, detail: '' };
   try {
+    if (aiApi.API_IDS.includes(id)) {
+      const ok = integrations.has(id);
+      const v = integrations.summary()[id];
+      return { ...base, installed: ok, signedIn: ok, model: v.model, detail: ok ? `Key saved (${v.fields.key})` : 'No API key saved.' };
+    }
     if (id === 'ollama') {
       const models = await ollamaTags();
       if (models === null) return { ...base, detail: 'Ollama is not running (start the Ollama app).' };
@@ -247,6 +259,7 @@ async function complete(id, { system, prompt, model, timeoutMs = 300000, images 
     running.set(c, group);
   };
   try {
+    if (aiApi.API_IDS.includes(id)) return await aiApi.complete(id, { system, prompt, model, images, web, timeoutMs, track });
     if (id === 'claude') {
       const bin = await findBin('claude');
       if (!bin) throw new Error('Claude Code is not installed.');

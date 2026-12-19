@@ -226,7 +226,7 @@ Views.search = async function (el) {
     ga = sm.gaTotals;
   const tbl = (title, list, cols, note) =>
     list.length
-      ? `<div class="card"><h4>${title} <span class="muted small">${note || ''}</span></h4><table class="tbl rv-t"><thead><tr><th>Page</th>${cols.map(c => `<th class="r">${c[0]}</th>`).join('')}</tr></thead><tbody>${list.map(r => `<tr class="click" data-rid="${r.id}"><td class="u">${esc(decodeURI(r.url))}${r.gscQuery ? `<div class="small muted">${esc(r.gscQuery)}</div>` : ''}</td>${cols.map(c => `<td class="r">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+      ? `<div class="card"><h4>${title} <span class="muted small">${note || ''}</span></h4><table class="tbl rv-t"><thead><tr><th>Page</th>${cols.map(c => `<th class="r">${c[0]}</th>`).join('')}</tr></thead><tbody>${list.map(r => `<tr class="click" data-rid="${r.id}"><td class="u">${lnkDrill(r.url)}${r.gscQuery ? `<div class="small muted">${esc(r.gscQuery)}</div>` : ''}</td>${cols.map(c => `<td class="r">${c[1](r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : '';
   const C = {
     clicks: ['Clicks', r => fmt(r.gscClicks) + (r.gscClicksPrev != null ? delta(r.gscClicks, r.gscClicksPrev) : '')],
@@ -304,7 +304,7 @@ Views.search = async function (el) {
             .slice(0, 40)
             .map(
               m =>
-                `<tr><td class="u">${esc(decodeURI(m.url))}</td><td class="r">${m.clicks != null ? fmt(m.clicks) + ' clicks' : ''}</td><td class="r">${m.sessions != null ? fmt(m.sessions) + ' sessions' : ''}</td></tr>`,
+                `<tr><td class="u">${lnk(m.url)}</td><td class="r">${m.clicks != null ? fmt(m.clicks) + ' clicks' : ''}</td><td class="r">${m.sessions != null ? fmt(m.sessions) + ' sessions' : ''}</td></tr>`,
             )
             .join('')}</table></div>`
         : ''
@@ -313,9 +313,9 @@ Views.search = async function (el) {
     }
     ${
       sm.notCrawledCount
-        ? `<div class="card"><div class="ai-res-h"><h4>Uploaded sitemap / list URLs not crawled (${fmt(sm.notCrawledCount)})</h4><div class="spacer"></div><button class="btn small" data-act="crawl-notcrawled">Crawl these URLs</button></div><div class="small u">${sm.notCrawled
+        ? `<div class="card"><div class="ai-res-h"><h4>Uploaded sitemap / list URLs not crawled (${fmt(sm.notCrawledCount)})</h4><div class="spacer"></div><button class="btn small" data-act="crawl-notcrawled">Crawl these URLs</button></div><div class="small">${sm.notCrawled
             .slice(0, 30)
-            .map(u => esc(decodeURI(u)))
+            .map(u => lnk(u))
             .join('<br>')}</div></div>`
         : ''
     }
@@ -407,7 +407,7 @@ Views.keywords = async function (el) {
           const s = KW_STATUS[k.status] || [k.status, 'muted'];
           const c = k.page ? k.page.checks : {};
           return `<tr ${k.page ? `class="click" data-rid="${k.page.id}"` : ''}><td><b>${esc(k.keyword)}</b>${k.target ? '<div class="small muted">pinned page</div>' : ''}</td><td><span class="vchip ${s[1]}">${s[0]}</span></td><td class="r">${fmt(k.volume)}</td><td class="r">${k.position ?? '–'}${k.positionSource === 'import' ? '<div class="small muted">import</div>' : ''}</td><td class="r">${fmt(k.clicks)}</td><td class="r">${fmt(k.impressions)}</td>
-        <td class="u">${k.page ? esc(decodeURI(k.page.url)) : '<span class="muted">—</span>'}${k.ranking.length > 1 ? `<div class="small bad-t">${k.ranking.length} URLs rank</div>` : k.rankMismatch ? '<div class="small warn-t">Google ranks another URL</div>' : ''}</td>
+        <td class="u">${k.page ? (k.page.id != null ? lnkDrill(k.page.url) : lnk(k.page.url)) : '<span class="muted">—</span>'}${k.ranking.length > 1 ? `<div class="small bad-t">${k.ranking.length} URLs rank</div>` : k.rankMismatch ? '<div class="small warn-t">Google ranks another URL</div>' : ''}</td>
         <td class="ck">${k.page ? `${ck(c.title)} ${ck(c.h1)} ${ck(c.meta)} ${ck(c.url)} ${ck(c.h2)}` : ''}</td><td class="r"><b class="${k.onPage >= 70 ? 'good-t' : k.onPage >= 40 ? 'warn-t' : 'bad-t'}">${k.onPage}</b></td><td class="small">${k.todo.map(esc).join('<br>')}</td></tr>`;
         })
         .join('')}

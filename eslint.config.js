@@ -16,7 +16,7 @@ module.exports = [
   },
   {
     // main process, crawl engine, tests and config files: Node, CommonJS
-    files: ['src/main/**/*.js', 'src/core/**/*.js', 'test/**/*.js', '*.js'],
+    files: ['src/main/**/*.js', 'src/core/**/*.js', 'test/**/*.js', 'bin/**/*.js', 'src/mcp/**/*.js', '*.js'],
     languageOptions: { sourceType: 'commonjs', globals: globals.node },
   },
   {

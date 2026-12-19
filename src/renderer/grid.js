@@ -14,6 +14,61 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 }
 
+/* ---- Links in lists ----
+ * lnk(url, label)      the link itself opens in the browser, with a copy button
+ * lnkDrill(url, label) for rows whose click opens a drill-down: plain text plus "open in browser" and "copy" buttons
+ * A capture-phase handler runs these buttons before any row click handler, so they never trigger the drill-down. */
+const isWebUrl = u => /^https?:\/\//i.test(u || '');
+function prettyUrl(u) {
+  try {
+    return decodeURI(u);
+  } catch {
+    return u;
+  }
+}
+const lnkCopyBtn = u => `<button type="button" class="lk-b" data-lk-copy="${esc(u)}" title="Copy link" aria-label="Copy link">⧉</button>`;
+const lnkOpenBtn = u =>
+  `<button type="button" class="lk-b" data-lk-open="${esc(u)}" title="Open in browser" aria-label="Open in browser">↗</button>`;
+function lnk(u, label) {
+  const text = esc(label == null ? prettyUrl(u) : label);
+  if (!isWebUrl(u)) return `<span class="u">${text}</span>`;
+  return `<span class="lk"><a href="#" class="u lk-a" data-lk-open="${esc(u)}" title="Open in browser: ${esc(prettyUrl(u))}">${text}</a>${lnkCopyBtn(u)}</span>`;
+}
+function lnkDrill(u, label) {
+  const text = esc(label == null ? prettyUrl(u) : label);
+  if (!isWebUrl(u)) return `<span class="u">${text}</span>`;
+  return `<span class="lk drill"><span class="u lk-t">${text}</span><span class="lk-acts">${lnkOpenBtn(u)}${lnkCopyBtn(u)}</span></span>`;
+}
+document.addEventListener(
+  'click',
+  e => {
+    const b = e.target.closest && e.target.closest('[data-lk-open],[data-lk-copy]');
+    if (!b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (b.dataset.lkOpen) return cs.openExternal(b.dataset.lkOpen);
+    Promise.resolve(cs.copyText(b.dataset.lkCopy))
+      .then(ok => {
+        if (!ok) throw new Error('copy refused');
+      })
+      .then(
+        () => {
+          b.classList.add('done');
+          b.textContent = '✓';
+          setTimeout(() => {
+            b.classList.remove('done');
+            b.textContent = '⧉';
+          }, 1200);
+          if (window.App && App.toast) App.toast('Link copied', 'good');
+        },
+        () => window.App && App.toast && App.toast('Could not copy the link', 'bad'),
+      );
+  },
+  true,
+);
+// keep a double-click on these buttons from opening the row
+document.addEventListener('dblclick', e => e.target.closest && e.target.closest('.lk-b') && e.stopPropagation(), true);
+
 function fmtBytes(n) {
   if (n == null || n === '') return '';
   if (n < 1024) return n + ' B';
@@ -45,7 +100,7 @@ function fmtCell(v, f) {
     case 'idx':
       return `<span class="${v === 'Indexable' ? 'yes' : 'no'}">${v}</span>`;
     case 'url':
-      return `<span class="u">${esc(v)}</span>`;
+      return lnkDrill(v, v);
     default:
       return Array.isArray(v) ? esc(v.join(' | ')) : esc(v);
   }

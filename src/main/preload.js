@@ -117,6 +117,7 @@ contextBridge.exposeInMainWorld('cs', {
   compRun: invoke('comp:run'),
   compDeleteRun: invoke('comp:deleteRun'),
   compReport: invoke('comp:report'),
+  compReportHtml: invoke('comp:reportHtml'),
   compSetType: invoke('comp:setType'),
   updateStatus: invoke('update:status'),
   updateCheck: invoke('update:check'),

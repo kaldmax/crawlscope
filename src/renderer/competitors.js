@@ -199,6 +199,42 @@ function compKeywords(res, ai) {
   return target + perPage + gap;
 }
 
+/** The audit report inside the app: the same HTML as the export, in a shadow root so its styles stay apart. */
+async function compMountReport(host) {
+  if (!host) return;
+  const id = COMP.run.id;
+  const key =
+    id +
+    '|' +
+    JSON.stringify(COMP.run.result.pages.map(p => p.type)) +
+    '|' +
+    (S.cfg.brandName || '') +
+    (S.cfg.brandColor || '') +
+    (S.cfg.brandLogo || '').length;
+  if (!COMP.report || COMP.report.key !== key) {
+    const r = await cs.compReportHtml({ id });
+    if (!r.ok) return (host.innerHTML = `<p class="bad-t">${esc(r.error)}</p>`);
+    COMP.report = { key, html: r.html };
+  }
+  if (!host.isConnected || !COMP.run || COMP.run.id !== id) return;
+  const doc = new DOMParser().parseFromString(COMP.report.html, 'text/html');
+  const css = [...doc.querySelectorAll('style')]
+    .map(x => x.textContent)
+    .join('\n')
+    .replace(/:root\s*\{/g, ':host{')
+    .replace(/(^|[}\s])body\s*\{/g, '$1.page{');
+  host.innerHTML = '';
+  const root = host.attachShadow ? host.shadowRoot || host.attachShadow({ mode: 'open' }) : host;
+  root.innerHTML = `<style>${css}</style><div class="page">${doc.body.innerHTML}</div>`;
+  // links open in the browser, not in the app
+  root.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    e.preventDefault();
+    if (/^https?:\/\//.test(a.getAttribute('href'))) cs.openExternal(a.getAttribute('href'));
+  });
+}
+
 const compNum = v => (v == null ? '–' : v === true ? '✓' : v === false ? '✗' : Number(v).toLocaleString());
 function compBeat(res, ai) {
   const B = res.beat;
@@ -301,6 +337,7 @@ Views.competitors = async function (el) {
       ['pages', 'Page by page'],
       ['keywords', 'Keywords'],
       ['advice', ai ? '✦ Advice' : 'Advice'],
+      ['report', 'Audit report'],
     ];
     body =
       compHead(set) +
@@ -315,6 +352,8 @@ Views.competitors = async function (el) {
               pages: () => compFactors(res),
               keywords: () => compKeywords(res, ai),
               advice: () => compAdvice(res, ai),
+              report: () =>
+                `<div class="card comp-report-bar"><div><h4>Audit report</h4><span class="muted small">The full competitor audit, as it prints. Export it to share.</span></div><div class="btnrow"><button class="btn primary" data-act="report-pdf">Export PDF</button><button class="btn" data-act="report-html">Export HTML</button></div></div><div class="comp-paper" id="compReport"><p class="muted">Building the report…</p></div>`,
             }[COMP.sec] || (() => '')
           )()) +
       (COMP.database
@@ -382,6 +421,7 @@ Views.competitors = async function (el) {
     if (r.path) App.toast('Saved ' + r.path, 'good');
   };
   on('[data-act="report-pdf"]', () => report('pdf'));
+  if (COMP.sec === 'report' && COMP.run) compMountReport(el.querySelector('#compReport'));
   el.querySelectorAll('[data-type-url]').forEach(
     sel =>
       (sel.onchange = async () => {

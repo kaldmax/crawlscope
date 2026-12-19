@@ -254,6 +254,14 @@ function register() {
     }
   });
   // the full audit report of one run, as HTML or PDF
+  // the audit report as HTML, to show in the app
+  ipcMain.handle('comp:reportHtml', async (e, o = {}) => {
+    try {
+      return { ok: true, html: competitorReportHtml(upgrade(await getRun(o.id)), { brand: ctx.brand || {} }) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
   ipcMain.handle('comp:report', async (e, o = {}) => {
     try {
       const run = upgrade(await getRun(o.id));

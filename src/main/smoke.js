@@ -257,7 +257,7 @@ async function runComp() {
   r.sites = await js('COMP.run.result.sites.map(s => s.site + ":" + s.score + (s.mine ? " (you)" : ""))');
   r.trendRuns = await js('COMP.trend.runs.length');
   r.pagesOk = await js('COMP.run.result.pages.map(p => p.ok)');
-  for (const sec of ['board', 'beat', 'pages', 'keywords', 'advice']) {
+  for (const sec of ['board', 'beat', 'pages', 'keywords', 'advice', 'report']) {
     await js(`compGo(${JSON.stringify(sec)}); true`);
     await shot('comp-' + sec);
     await js(
@@ -265,6 +265,10 @@ async function runComp() {
     );
     await shot('comp-' + sec + '-2');
   }
+  // the audit report is shown in the app (the section last opened)
+  r.reportInApp = await js(
+    `(() => { const h = document.querySelector('#compReport'); const t = h && h.shadowRoot ? h.shadowRoot.textContent : ''; return ['Where competitors beat you', 'Action plan', 'Scoreboard'].every(x => t.includes(x)); })()`,
+  );
   await js(`COMP.edit = { ...COMP.sets[0] }; compGo(); true`);
   await shot('comp-edit');
   // leave nothing behind in the database
@@ -298,7 +302,7 @@ async function runCompFile(file) {
   );
   const done = await until(`!COMP.prog && COMP.run && COMP.run.set_id === ${JSON.stringify(saved.set.id)}`, 600000);
   const r = await js('COMP.run');
-  for (const sec of ['board', 'beat', 'pages', 'keywords', 'advice']) {
+  for (const sec of ['board', 'beat', 'pages', 'keywords', 'advice', 'report']) {
     await js(`compGo(${JSON.stringify(sec)}); true`);
     await shot('comprun-' + sec);
     await js(`document.querySelector('.comp-secs').scrollIntoView(); true`);

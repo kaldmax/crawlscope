@@ -4501,3 +4501,26 @@ tr:hover .lk-b {
 .comp-mix.warn {
   border-left-color: #f59e0b;
 }
+/* the audit report inside the app, as a sheet of paper */
+.comp-report-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.comp-report-bar h4 {
+  margin: 0 0 2px;
+}
+.comp-paper {
+  background: #fff;
+  color: #0f172a;
+  border-radius: 12px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  margin: 4px auto 24px;
+  max-width: 1180px;
+  min-height: 300px;
+  overflow: hidden;
+}
+.comp-paper > p {
+  padding: 24px;
+}

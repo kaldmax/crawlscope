@@ -97,7 +97,7 @@ function headerLogos(html) {
     let n = 0;
     while ((m = re.exec(part)) && n++ < 40) {
       const tag = m[0];
-      const src = attr(tag, 'src') || attr(tag, 'data-src') || (attr(tag, 'srcset').split(/\s+/)[0] || '');
+      const src = attr(tag, 'src') || attr(tag, 'data-src') || attr(tag, 'srcset').split(/\s+/)[0] || '';
       if (!src || /^data:/i.test(src)) continue;
       const says = /logo|brand/i.test([src, attr(tag, 'class'), attr(tag, 'id'), attr(tag, 'alt')].join(' '));
       if (says || !mustSayLogo) out.push(original(src));

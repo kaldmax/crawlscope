@@ -364,6 +364,7 @@ function renderMain(force) {
 }
 
 let ISSUE_META = [];
+let ASSUME_OK_DEFAULT = '';
 function liveIssues() {
   const counts = new Map();
   for (const r of S.rows) for (const id of r.issues || []) counts.set(id, (counts.get(id) || 0) + 1);
@@ -1370,7 +1371,7 @@ function openConfig(open) {
       <div class="g2"><label class="fl">Company name<input data-k="brandName" value="${esc(c.brandName || '')}" placeholder="e.g. Acme Digital"></label><label class="fl">Website or contact<input data-k="brandWebsite" value="${esc(c.brandWebsite || '')}" placeholder="acme.com · hello@acme.com"></label>
       <label class="fl">Report title<input data-k="brandTitle" value="${esc(c.brandTitle || '')}" placeholder="SEO & AI Search Audit"></label><label class="fl">Prepared for (client)<input data-k="brandClient" value="${esc(c.brandClient || '')}" placeholder="optional"></label>
       <label class="fl">Accent colour<input type="color" data-k="brandColor" value="${esc(c.brandColor || '#0f766e')}"></label><label class="fl">Footer note<input data-k="brandFooter" value="${esc(c.brandFooter || '')}" placeholder="e.g. Confidential"></label></div></section>
-    <section data-p="0"><h4>Crawl behaviour</h4>${chk('respectRobots', 'Respect robots.txt', 'Skip URLs disallowed for the selected user-agent')}${chk('crawlSitemaps', 'Discover & crawl XML sitemaps', 'Finds orphan pages and sitemap issues')}${chk('checkExternal', 'Check external links', 'HEAD request to verify status of outbound links')}${chk('checkImages', 'Check images', 'Fetch image status and size')}${chk('checkResources', 'Check CSS & JavaScript', 'Fetch status of stylesheet and script files')}${chk('followNofollow', 'Follow internal nofollow links')}${chk('crawlSubdomains', 'Crawl all subdomains')}${chk('treatWwwAsSame', 'Treat www and non-www as internal')}${chk('crawlCanonicals', 'Crawl canonical URLs')}${chk('crawlHreflang', 'Crawl hreflang URLs')}${chk('crawlPagination', 'Crawl rel next/prev')}${chk('stripQuery', 'Ignore all query strings')}</section>
+    <section data-p="0"><h4>Crawl behaviour</h4>${chk('respectRobots', 'Respect robots.txt', 'Skip URLs disallowed for the selected user-agent')}${chk('crawlSitemaps', 'Discover & crawl XML sitemaps', 'Finds orphan pages and sitemap issues')}${chk('checkExternal', 'Check external links', 'HEAD request to verify status of outbound links')}<label class="fl cfg-assume">Sites that block crawlers <small class="muted">(one domain per line; links to these sites, and their subdomains, are not checked and count as working)</small><textarea data-k="assumeOkDomains" rows="5" class="mono" spellcheck="false" placeholder="t.me">${esc(c.assumeOkDomains ?? ASSUME_OK_DEFAULT)}</textarea><small>Telegram, WhatsApp, LinkedIn, Instagram and others refuse crawlers or time out, so their working links would show as broken. Applies to the next crawl.</small></label>${chk('checkImages', 'Check images', 'Fetch image status and size')}${chk('checkResources', 'Check CSS & JavaScript', 'Fetch status of stylesheet and script files')}${chk('followNofollow', 'Follow internal nofollow links')}${chk('crawlSubdomains', 'Crawl all subdomains')}${chk('treatWwwAsSame', 'Treat www and non-www as internal')}${chk('crawlCanonicals', 'Crawl canonical URLs')}${chk('crawlHreflang', 'Crawl hreflang URLs')}${chk('crawlPagination', 'Crawl rel next/prev')}${chk('stripQuery', 'Ignore all query strings')}</section>
     <section data-p="1" hidden><h4>Limits</h4><div class="g2">${num('maxUrls', 'Max internal URLs', 1, 5000000)}${num('maxDepth', 'Max crawl depth', 0, 100)}</div><h4>Speed</h4><div class="g2">${num('concurrency', 'Threads (concurrent requests)', 1, 50)}${num('maxUrlsPerSecond', 'Max URLs/second (0 = unlimited)', 0, 100)}${num('timeoutMs', 'Request timeout (ms)', 1000, 120000)}</div><h4>When the server pushes back</h4><div class="g2">${num('retries', 'Retries for 429 / 502 / 503 / 504', 0, 6)}${chk('autoThrottle', 'Slow down automatically', 'Backs off when the server rate-limits or overloads, then speeds up again')}</div></section>
     <section data-p="2" hidden><h4>User-agent</h4><label class="fl">Preset<select data-k="userAgentPreset">${Object.keys(UAS)
       .map(k => `<option value="${k}" ${c.userAgentPreset === k ? 'selected' : ''}>${k}</option>`)
@@ -1638,6 +1639,7 @@ if (localStorage.getItem('cs:sw')) $('#sidebar').style.width = localStorage.getI
 cs.defaults().then(d => {
   UAS = d.userAgents;
   ISSUE_META = d.issues;
+  ASSUME_OK_DEFAULT = d.assumeOkDomains || '';
 });
 setTab('dashboard');
 updateButtons();

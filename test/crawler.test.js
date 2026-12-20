@@ -236,3 +236,23 @@ test('signed-in crawl: sends the session cookie to the site only and skips log-o
   assert.ok(!JSON.stringify(c.serialize()).includes('sid=ok'));
   assert.equal(c.records[0].headers['set-cookie'], 'sid=(hidden: signed-in crawl)');
 });
+
+test('links to sites that block crawlers count as working without a request', async () => {
+  const { Crawler, domainList } = require('../src/core/crawler');
+  assert.deepEqual(domainList('https://t.me/x\nwww.LinkedIn.com, *.example.org\nnot a domain'), ['t.me', 'linkedin.com', 'example.org']);
+  const c = new Crawler({ startUrl: 'https://site.test/' });
+  assert.ok(c.isAssumedOk('https://t.me/forsadotco'));
+  assert.ok(c.isAssumedOk('https://www.linkedin.com/company/x'));
+  assert.ok(c.isAssumedOk('https://uk.linkedin.com/in/x'));
+  assert.ok(!c.isAssumedOk('https://notlinkedin.com/'));
+  assert.ok(!new Crawler({ startUrl: 'https://site.test/', assumeOkDomains: '' }).isAssumedOk('https://t.me/x'));
+  // the link is recorded as working, with no request made
+  const rec = { id: 0, url: 'https://t.me/forsadotco', internal: false, expected: 'page', state: 'new', status: null };
+  c.records.push(rec);
+  c.request = () => {
+    throw new Error('no request should be made');
+  };
+  await c.process(rec);
+  assert.equal(rec.status, 200);
+  assert.ok(rec.assumedOk && /blocks crawlers/.test(rec.statusText));
+});

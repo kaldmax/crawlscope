@@ -51,7 +51,16 @@ async function logoFor(website, fresh = false) {
     .then(r => {
       try {
         fs.mkdirSync(dir(), { recursive: true });
-        fs.writeFileSync(f, JSON.stringify({ v: VERSION, at: Date.now(), dataUrl: r ? r.dataUrl : null, source: r ? r.source : null, homeOk: r ? r.homeOk : false }));
+        fs.writeFileSync(
+          f,
+          JSON.stringify({
+            v: VERSION,
+            at: Date.now(),
+            dataUrl: r ? r.dataUrl : null,
+            source: r ? r.source : null,
+            homeOk: r ? r.homeOk : false,
+          }),
+        );
       } catch {}
       pending.delete(host);
       return r ? r.dataUrl : null;

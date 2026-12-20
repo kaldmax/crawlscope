@@ -6,6 +6,7 @@ const { testRobots } = require('../../core/robots');
 const { ISSUES, issueLinkRows } = require('../../core/issues');
 const { assignSegments } = require('../../core/segments-node');
 const { USER_AGENTS } = require('../../core/aibots');
+const { ASSUME_OK_DOMAINS } = require('../../core/crawler');
 const { ctx } = require('../state');
 const session = require('../crawl-session');
 const recovery = require('../recovery');
@@ -51,7 +52,11 @@ function register() {
     session.runFinalize();
     return true;
   });
-  ipcMain.handle('defaults:get', () => ({ userAgents: USER_AGENTS, issues: ISSUES.map(({ check, ...i }) => i) }));
+  ipcMain.handle('defaults:get', () => ({
+    userAgents: USER_AGENTS,
+    issues: ISSUES.map(({ check, ...i }) => i),
+    assumeOkDomains: ASSUME_OK_DOMAINS,
+  }));
 
   ipcMain.handle('record:get', (e, id) => (ctx.crawler && ctx.crawler.records[id]) || null);
 

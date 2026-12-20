@@ -44,6 +44,7 @@ Accounts control what the app shows. Anyone who has the database's own username 
 - **robots.txt tester** (Configuration › robots.txt): see which line allows or blocks each URL for Googlebot, Bingbot and AI crawlers, and crawl with an edited robots.txt before you publish it
 - **Custom extraction** with CSS selectors, XPath or regex; product price, currency, SKU, GTIN, brand and stock from JSON-LD, Microdata and RDFa
 - **Segments** (Configuration › Segments): name sections of the site (`Blog: ^/blog/`), or let CrawlScope group pages by folder. The segment picker next to the filter narrows every tab, and the Segments tab and report compare sections
+- **Sites that block crawlers:** links to Telegram (t.me), WhatsApp, LinkedIn, Instagram, Facebook, X, TikTok and Snapchat aren't requested; they count as working, marked “Not checked”. These sites refuse crawlers or time out, so their working links would otherwise show as broken. Edit the list in Configuration › Spider.
 
 ## SEO audit (about 100 checks)
 Response codes, redirect chains and loops, broken links and images, titles and meta descriptions (character and pixel width), H1/H2,

@@ -11,6 +11,42 @@ const { normalizeUrl, rootDomain, sleep, wordsOf } = require('./utils');
 const { USER_AGENTS, ROBOTS_TOKENS } = require('./aibots');
 const { analyzePageAI } = require('./ai');
 
+/**
+ * Sites that refuse or time out on crawlers (or are blocked on some networks) although their links
+ * work for people: links to them are not checked and count as working. Editable in Configuration.
+ */
+const ASSUME_OK_DOMAINS = [
+  't.me',
+  'telegram.me',
+  'telegram.dog',
+  'wa.me',
+  'api.whatsapp.com',
+  'chat.whatsapp.com',
+  'linkedin.com',
+  'instagram.com',
+  'facebook.com',
+  'fb.com',
+  'x.com',
+  'twitter.com',
+  'tiktok.com',
+  'snapchat.com',
+].join('\n');
+
+/** Domains from a list (one per line or comma-separated; URLs and "www." are tidied). */
+function domainList(text) {
+  return String(text || '')
+    .split(/[\s,]+/)
+    .map(d =>
+      d
+        .trim()
+        .toLowerCase()
+        .replace(/^[a-z]+:\/\//, '')
+        .replace(/^\*?\.?(www\.)?/, '')
+        .replace(/[/:?#].*$/, ''),
+    )
+    .filter(d => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d));
+}
+
 const DEFAULT_CONFIG = {
   mode: 'spider', // spider | list | sitemap
   startUrl: '',
@@ -36,6 +72,7 @@ const DEFAULT_CONFIG = {
   crawlSubdomains: false,
   treatWwwAsSame: true,
   checkExternal: true,
+  assumeOkDomains: ASSUME_OK_DOMAINS,
   checkImages: true,
   checkResources: false,
   crawlCanonicals: true,
@@ -265,6 +302,19 @@ class Crawler extends EventEmitter {
       .filter(Boolean)
       .map(p => safeRe(p))
       .filter(Boolean);
+    this.assumeOk = domainList(this.config.assumeOkDomains);
+  }
+
+  /** An external link to a site that blocks crawlers: counted as working without a request. */
+  isAssumedOk(url) {
+    if (!this.assumeOk.length) return false;
+    let host;
+    try {
+      host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    } catch {
+      return false;
+    }
+    return this.assumeOk.some(d => host === d || host.endsWith('.' + d));
   }
 
   /* ------------------------------------------------------------------ */
@@ -766,6 +816,18 @@ class Crawler extends EventEmitter {
         return;
       }
     }
+    if (!rec.internal && this.isAssumedOk(rec.url)) {
+      Object.assign(rec, {
+        status: 200,
+        statusText: 'Not checked: this site blocks crawlers, so the link counts as working',
+        assumedOk: true,
+        state: 'done',
+        kind: rec.expected === 'image' ? 'image' : rec.expected === 'resource' ? kindFromType('', rec.url) : 'html',
+        crawledAt: Date.now(),
+      });
+      this.finishRecord(rec);
+      return;
+    }
     const fullFetch = rec.internal && rec.expected === 'page';
     let res;
     try {
@@ -1101,4 +1163,4 @@ function safeRe(p) {
   }
 }
 
-module.exports = { Crawler, DEFAULT_CONFIG, computeIndexability, parseCustomJs, renderDiff };
+module.exports = { Crawler, DEFAULT_CONFIG, ASSUME_OK_DOMAINS, domainList, computeIndexability, parseCustomJs, renderDiff };
